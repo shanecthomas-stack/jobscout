@@ -34,7 +34,7 @@ Arguments: `$ARGUMENTS`
 
 ## Files
 
-Everything lives in the data home `~/.claude/job-scout/` (on Windows `%USERPROFILE%\.claude\job-scout\`), unless the
+Everything lives in the data home `~/JobScout/` (on Windows `%USERPROFILE%\JobScout\`), unless the
 environment variable `JOBSCOUT_HOME` points somewhere else:
 
 - `requirements.md`: targets, deal-breakers, sources, résumé header. **If a required line still says `TODO`, stop
@@ -45,6 +45,8 @@ environment variable `JOBSCOUT_HOME` points somewhere else:
 - `inbox/`: write your results here (format below). The app imports and then moves them.
 - `resumes/<slug>/<YYYY-MM-DD>-v<N>.html`: the local copy of each résumé (the app shows it as a preview).
 - `requests/`: build requests from the app.
+- `work/`: put **every** scratch file here (extracts of the master history, helper scripts). The app deletes this
+  folder after each run, so never write scratch files anywhere else and don't try to delete them yourself.
 - `resume-template.html` (next to this SKILL.md): the résumé layout. Keep its structure and styling.
 
 ## Settings
@@ -57,7 +59,7 @@ would have been done. `--build <file>`: build mode (see below).
 
 1. Read `requirements.md` and `profile.md` (stop on TODOs), `state.json` and `seen.txt`.
 2. Read the master work history named in `profile.md`. For a Google Doc use the Drive `read_file_content` tool; for a
-   local file, read it. If it is large, save it to a scratch file and extract with Python rather than reading it all
+   local file, read it. If it is large, save it to a file in `work/` and extract with Python rather than reading it all
    into context. Pull out: the headline facts, the usable metrics, each role's scope and outcomes, and the material for
    each employer listed in `profile.md`.
 3. **If the master history can't be read, stop before tailoring anything.** A résumé is never written from memory.

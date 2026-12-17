@@ -142,6 +142,7 @@ def _execute(run: Run) -> None:
             code = run.proc.wait()
     except OSError as e:
         run.lines.append(("error", f"Could not start Claude Code: {e}"))
+    shutil.rmtree(paths.WORK, ignore_errors=True)   # scratch files (may hold a copy of the master history)
     stats = ingest.import_inbox()
     if stats["files"]:
         run.lines.append(("info", f"Imported {stats['new']} new jobs, {stats['updated']} updated, "

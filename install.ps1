@@ -7,8 +7,9 @@
 #   3. Copies JobScout to %LOCALAPPDATA%\Programs\JobScout and installs its libraries.
 #   4. Installs the job-scout skill into Claude Code and creates your data folder.
 #   5. Adds JobScout to the Start menu and the desktop.
-# Your data (jobs, notes, settings) lives in %USERPROFILE%\.claude\job-scout and is never touched by updates.
+# Your data (jobs, notes, settings) lives in %USERPROFILE%\JobScout and is never touched by updates.
 
+param([switch]$NoPrompt)   # -NoPrompt: skip the questions at the end (for automated installs)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $Source = $PSScriptRoot
@@ -84,16 +85,19 @@ if ((Resolve-Path $Source).Path -ne $Target) {
     if ($LASTEXITCODE -ge 8) { throw "Copying files failed (robocopy code $LASTEXITCODE)." }
 }
 Push-Location $Target
+# Native tools write progress to stderr; Windows PowerShell 5.1 would treat that as a fatal error under 'Stop'.
+$ErrorActionPreference = 'Continue'
 try {
-    & $uv sync --frozen 2>$null
-    if ($LASTEXITCODE -ne 0) { & $uv sync }
+    & $uv sync --frozen 2>&1 | Out-Host
+    if ($LASTEXITCODE -ne 0) { & $uv sync 2>&1 | Out-Host }
     if ($LASTEXITCODE -ne 0) { throw "Installing JobScout's libraries failed." }
     Ok "Libraries installed"
 
     # 4. Skill + data folder
     Step "Installing the job-scout skill into Claude Code"
     & "$Target\.venv\Scripts\python.exe" -m jobscout setup
-} finally { Pop-Location }
+    if ($LASTEXITCODE -ne 0) { throw "Installing the skill failed." }
+} finally { Pop-Location; $ErrorActionPreference = 'Stop' }
 
 # 5. Shortcuts -------------------------------------------------------------------------------------
 Step "Adding shortcuts"
@@ -120,6 +124,7 @@ Write-Host "      sign-in, then close that window."
 Write-Host "   2. On claude.ai > Settings > Connectors, turn on Gmail and Google Drive (and Upwork if you use it)."
 Write-Host "   3. Open JobScout from your desktop. It walks you through the rest."
 Write-Host ""
+if ($NoPrompt) { return }
 if ($claude) {
     $answer = Read-Host "  Open Claude Code now to sign in? (Y/n)"
     if ($answer -notmatch '^[Nn]') { Start-Process -FilePath 'cmd.exe' -ArgumentList '/k', 'claude' }

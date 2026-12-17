@@ -68,7 +68,7 @@ Download the new ZIP and run **`Install JobScout.cmd`** again. Your jobs, notes 
 
 ## Privacy
 
-- Everything JobScout tracks stays **on your PC** in `%USERPROFILE%\.claude\job-scout\` (a single SQLite file plus
+- Everything JobScout tracks stays **on your PC** in `%USERPROFILE%\JobScout\` (a single SQLite file plus
   your settings). Nothing is uploaded except the résumés, which go to **your own** Google Drive.
 - Searches and résumé writing are done by Claude Code on your account, using the connectors you turned on.
 - Background runs can only use a short list of tools (read email, create Drive files, search Upwork, write local
@@ -87,7 +87,7 @@ unless you run it with `-RemoveData`.
   account as Claude Code.
 - **The window doesn't open**: run `JobScout` from the Start menu again. If it still doesn't, turn off
   Settings → Advanced → *Open as an app window* to use your browser instead.
-- **Logs**: every run's full log is in `%USERPROFILE%\.claude\job-scout\runs\`.
+- **Logs**: every run's full log is in `%USERPROFILE%\JobScout\runs\`.
 
 ## For developers
 

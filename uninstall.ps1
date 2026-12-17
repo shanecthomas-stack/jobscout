@@ -6,6 +6,6 @@ Remove-Item (Join-Path ([Environment]::GetFolderPath('Desktop')) 'JobScout.lnk')
 Remove-Item (Join-Path ([Environment]::GetFolderPath('Programs')) 'JobScout.lnk') -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force $Target -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force (Join-Path $env:USERPROFILE '.claude\skills\job-scout') -ErrorAction SilentlyContinue
-if ($RemoveData) { Remove-Item -Recurse -Force (Join-Path $env:USERPROFILE '.claude\job-scout') -ErrorAction SilentlyContinue }
+if ($RemoveData) { Remove-Item -Recurse -Force (Join-Path $env:USERPROFILE 'JobScout') -ErrorAction SilentlyContinue }
 Write-Host "JobScout removed." -ForegroundColor Green
-if (-not $RemoveData) { Write-Host "Your data is still in $env:USERPROFILE\.claude\job-scout" }
+if (-not $RemoveData) { Write-Host "Your data is still in $env:USERPROFILE\JobScout" }
