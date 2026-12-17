@@ -1,0 +1,190 @@
+"""Run the job-scout skill through Claude Code in the background and stream its progress."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from . import config, db, ingest, paths
+
+CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+
+
+def find_claude() -> str | None:
+    cfg = config.load()
+    if cfg["app"].get("claude_path") and Path(cfg["app"]["claude_path"]).exists():
+        return cfg["app"]["claude_path"]
+    found = shutil.which("claude")
+    if found:
+        return found
+    for p in (Path.home() / ".local" / "bin" / "claude.exe", Path.home() / ".local" / "bin" / "claude",
+              Path(os.environ.get("APPDATA", "")) / "npm" / "claude.cmd"):
+        if p.exists():
+            return str(p)
+    return None
+
+
+def scan_prompt(cfg: dict[str, Any], dry_run: bool = False) -> str:
+    r = cfg["run"]
+    args = [f"--max {r['max']}", f"--min-score {r['min_score']}", f"--since {r['since']}",
+            f"--sources {','.join(r['sources'])}"]
+    if dry_run:
+        args.append("--dry-run")
+    return "/job-scout " + " ".join(args)
+
+
+def build_request(job: dict[str, Any], instructions: str) -> Path:
+    """Write a résumé build request for one job; the skill picks it up with --build <file>."""
+    prev = db.resumes(job["id"])
+    req = {
+        "job": {k: job.get(k) for k in ("key", "source", "company", "title", "location", "remote", "comp", "url",
+                                         "score", "description", "notes")},
+        "fit": job.get("fit", {}),
+        "instructions": instructions.strip(),
+        "previous_resume_html": prev[0]["html_path"] if prev and prev[0].get("html_path") else "",
+        "requested_at": db.now(),
+    }
+    p = paths.REQUESTS / f"build-{datetime.now():%Y%m%d-%H%M%S}-{job['id']}.json"
+    p.write_text(json.dumps(req, indent=2), encoding="utf-8")
+    return p
+
+
+@dataclass
+class Run:
+    kind: str
+    prompt: str
+    run_id: int = 0
+    lines: list[tuple[str, str]] = field(default_factory=list)   # (kind, text)
+    status: str = "starting"
+    started: float = field(default_factory=time.time)
+    result: str = ""
+    cost: float | None = None
+    proc: subprocess.Popen | None = None
+
+    @property
+    def active(self) -> bool:
+        return self.status in ("starting", "running")
+
+
+_current: Run | None = None
+_lock = threading.Lock()
+
+
+def current() -> Run | None:
+    return _current
+
+
+def _describe_tool(name: str, inp: dict[str, Any]) -> str:
+    short = name.replace("mcp__claude_ai_", "").replace("__", " › ")
+    hint = inp.get("query") or inp.get("description") or inp.get("file_path") or inp.get("action") or inp.get("title") or ""
+    return f"{short}  {str(hint)[:90]}".strip()
+
+
+def _consume(run: Run, line: str, log) -> None:
+    log.write(line)
+    try:
+        ev = json.loads(line)
+    except json.JSONDecodeError:
+        if line.strip():
+            run.lines.append(("text", line.strip()))
+        return
+    t = ev.get("type")
+    if t == "assistant":
+        for block in ev.get("message", {}).get("content", []):
+            if block.get("type") == "text" and block.get("text", "").strip():
+                run.lines.append(("text", block["text"].strip()))
+            elif block.get("type") == "tool_use":
+                run.lines.append(("tool", _describe_tool(block.get("name", ""), block.get("input") or {})))
+    elif t == "result":
+        run.result = ev.get("result", "") or ""
+        run.cost = ev.get("total_cost_usd")
+        if ev.get("is_error"):
+            run.lines.append(("error", run.result or "Claude reported an error."))
+    elif t == "system" and ev.get("subtype") == "init":
+        run.lines.append(("info", f"Claude Code started (model {ev.get('model', '?')})"))
+
+
+def _execute(run: Run) -> None:
+    global _current
+    cfg = config.load()
+    claude = find_claude()
+    log_path = paths.RUNS / f"{datetime.now():%Y%m%d-%H%M%S}-{run.kind}.log"
+    run.run_id = db.start_run(run.kind, run.prompt, str(log_path))
+    if not claude:
+        run.status = "failed"
+        run.lines.append(("error", "Claude Code was not found. Open Settings › Setup check, or rerun the installer."))
+        db.finish_run(run.run_id, "failed", None, "Claude Code not found")
+        return
+    ingest.import_inbox()                       # make sure seen.txt is current before the skill reads it
+    # An explicit permission mode: the user's own default (e.g. plan mode) must not leak into background runs.
+    cmd = [claude, "-p", run.prompt, "--output-format", "stream-json", "--verbose", "--permission-mode", "default",
+           "--allowedTools", ",".join(cfg["allowed_tools"]), "--add-dir", str(paths.DATA)]
+    if cfg["app"].get("model"):
+        cmd += ["--model", cfg["app"]["model"]]
+    run.status = "running"
+    run.lines.append(("info", f"Running: {run.prompt}"))
+    code: int | None = None
+    try:
+        with log_path.open("w", encoding="utf-8") as log:
+            run.proc = subprocess.Popen(cmd, cwd=paths.DATA, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                        stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+                                        creationflags=CREATE_NO_WINDOW)
+            assert run.proc.stdout
+            for line in run.proc.stdout:
+                _consume(run, line, log)
+            code = run.proc.wait()
+    except OSError as e:
+        run.lines.append(("error", f"Could not start Claude Code: {e}"))
+    stats = ingest.import_inbox()
+    if stats["files"]:
+        run.lines.append(("info", f"Imported {stats['new']} new jobs, {stats['updated']} updated, "
+                                  f"{stats['resumes']} résumés."))
+    if run.status == "cancelled":
+        pass
+    elif code == 0:
+        run.status = "done"
+    else:
+        run.status = "failed"
+    summary = (run.result or "")[:4000]
+    db.finish_run(run.run_id, run.status, code, summary)
+
+
+def start(kind: str, prompt: str) -> Run | None:
+    """Start a background run. Returns None if one is already running."""
+    global _current
+    with _lock:
+        if _current and _current.active:
+            return None
+        _current = Run(kind=kind, prompt=prompt)
+    threading.Thread(target=_execute, args=(_current,), daemon=True).start()
+    return _current
+
+
+def cancel() -> None:
+    run = _current
+    if run and run.active and run.proc:
+        run.status = "cancelled"
+        run.lines.append(("error", "Cancelled."))
+        run.proc.terminate()
+
+
+def run_blocking(kind: str, prompt: str) -> int:
+    """Used by scheduled runs (no window): run to completion and print progress."""
+    run = Run(kind=kind, prompt=prompt)
+    t = threading.Thread(target=_execute, args=(run,))
+    t.start()
+    shown = 0
+    while t.is_alive() or shown < len(run.lines):
+        while shown < len(run.lines):
+            k, text = run.lines[shown]
+            print(f"[{k}] {text}", flush=True)
+            shown += 1
+        time.sleep(0.5)
+    return 0 if run.status == "done" else 1

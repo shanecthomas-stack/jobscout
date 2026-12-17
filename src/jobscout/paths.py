@@ -1,0 +1,50 @@
+"""Where JobScout keeps things.
+
+Personal data lives in the user's home folder, never in the app folder, so the app can be
+updated or reinstalled without touching it:
+
+    ~/.claude/job-scout/           data home (shared with the job-scout Claude skill)
+        requirements.md            what jobs to look for (user edits)
+        profile.md                 master history source + private résumé rules (user edits)
+        settings.json              app settings (schedule, run options)
+        state.json                 skill state (Drive folder id, last run)
+        jobscout.db                the tracker database (SQLite)
+        seen.txt                   every job key already tracked (the skill reads it to skip repeats)
+        inbox/                     results the skill writes, imported by the app
+        requests/                  one-off résumé build requests from the app to the skill
+        resumes/                   local HTML copy of every résumé version (for previews)
+        runs/                      log of every run
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+APP_DIR = Path(__file__).resolve().parents[2]          # repo / install folder
+PKG_DIR = Path(__file__).resolve().parent
+TEMPLATES = APP_DIR / "templates"
+SKILL_SRC = APP_DIR / "skill" / "job-scout"
+
+CLAUDE_HOME = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude"))
+DATA = Path(os.environ.get("JOBSCOUT_HOME", CLAUDE_HOME / "job-scout"))
+SKILL_DEST = CLAUDE_HOME / "skills" / "job-scout"
+
+DB = DATA / "jobscout.db"
+SETTINGS = DATA / "settings.json"
+REQUIREMENTS = DATA / "requirements.md"
+PROFILE = DATA / "profile.md"
+STATE = DATA / "state.json"
+SEEN = DATA / "seen.txt"
+INBOX = DATA / "inbox"
+REQUESTS = DATA / "requests"
+RESUMES = DATA / "resumes"
+RUNS = DATA / "runs"
+LEGACY_TRACKER = DATA / "tracker.csv"
+
+
+def ensure() -> None:
+    for d in (DATA, INBOX, INBOX / "processed", REQUESTS, RESUMES, RUNS):
+        d.mkdir(parents=True, exist_ok=True)
+    for name, dest in (("requirements.md", REQUIREMENTS), ("profile.md", PROFILE)):
+        if not dest.exists() and (TEMPLATES / name).exists():
+            dest.write_text((TEMPLATES / name).read_text(encoding="utf-8"), encoding="utf-8")

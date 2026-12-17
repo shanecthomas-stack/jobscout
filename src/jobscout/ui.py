@@ -1,0 +1,863 @@
+"""The JobScout app window."""
+from __future__ import annotations
+
+import html
+import os
+import subprocess
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable
+
+from nicegui import app, ui
+
+from . import config, db, ingest, paths, runner, system, theme
+
+E = html.escape
+NAV = [("dashboard", "space_dashboard", "Dashboard", "/"), ("board", "view_kanban", "Pipeline", "/board"),
+       ("jobs", "table_rows", "All jobs", "/jobs"), ("runs", "bolt", "Runs", "/runs"),
+       ("settings", "tune", "Settings", "/settings")]
+SOURCES = [("gmail", "Gmail job alerts (LinkedIn, Indeed, Glassdoor, Dice, Wellfound)"), ("upwork", "Upwork")]
+DAYS = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
+
+
+# ───────────────────────────── helpers ─────────────────────────────
+
+def resume_src(html_path: str) -> str:
+    if not html_path:
+        return ""
+    p = Path(html_path)
+    if p.is_absolute():
+        try:
+            p = p.relative_to(paths.RESUMES)
+        except ValueError:
+            return ""
+    else:
+        p = Path(*[x for x in p.parts if x != "resumes"]) if p.parts and p.parts[0] == "resumes" else p
+    return "/resume-files/" + p.as_posix()
+
+
+def open_path(p: Path | str) -> None:
+    if os.name == "nt":
+        os.startfile(str(p))  # noqa: S606 - opening a local folder/file the user asked for
+    else:
+        subprocess.Popen(["xdg-open", str(p)])
+
+
+def fmt_date(s: str | None) -> str:
+    if not s:
+        return ""
+    try:
+        d = datetime.fromisoformat(s)
+        return d.strftime("%b %d, %Y") if len(s) <= 10 else d.strftime("%b %d, %I:%M %p")
+    except ValueError:
+        return s
+
+
+def chips(job: dict[str, Any]) -> str:
+    out = []
+    if job.get("remote"):
+        out.append(f'<span class="chip acc">{E(job["remote"])}</span>')
+    if job.get("comp"):
+        out.append(f'<span class="chip ok">{E(job["comp"][:28])}</span>')
+    flags = job.get("fit", {}).get("flags") or []
+    if any("partial" in f.lower() for f in flags):
+        out.append('<span class="chip warn">partial info</span>')
+    if job.get("resume_count"):
+        out.append(f'<span class="chip">📄 v{job["resume_count"]}</span>')
+    return " ".join(out)
+
+
+# ───────────────────────────── page frame ─────────────────────────────
+
+def frame(active: str, title: str, subtitle: str = "") -> ui.column:
+    theme.apply()
+    with ui.left_drawer(value=True, fixed=True).props("width=232 bordered=false").classes("rail q-pa-none"):
+        with ui.row().classes("items-center gap-3 q-px-md q-pt-lg q-pb-md no-wrap"):
+            ui.html('<div class="logo-mark"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="white" '
+                    'stroke-width="2.4" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>'
+                    '</svg></div>')
+            with ui.column().classes("gap-0"):
+                ui.label("JobScout").classes("h-title text-lg")
+                ui.label("AI job search cockpit").classes("muted text-xs")
+        ui.element("div").classes("q-mt-sm")
+        for key, icon, label, href in NAV:
+            ui.html(f'<a class="nav-item {"active" if key == active else ""}" href="{href}">'
+                    f'<span class="material-icons" style="font-size:20px">{icon}</span>{label}</a>')
+        ui.space()
+        run_badge()
+    container = ui.column().classes("w-full q-px-xl q-py-lg gap-5").style("box-sizing:border-box")
+    with container:
+        with ui.row().classes("w-full items-end no-wrap"):
+            with ui.column().classes("gap-0"):
+                ui.label(title).classes("h-title text-3xl")
+                if subtitle:
+                    ui.label(subtitle).classes("muted")
+            ui.space()
+            run_buttons()
+    return container
+
+
+@ui.refreshable
+def run_badge() -> None:
+    run = runner.current()
+    with ui.element("div").classes("q-ma-md q-pa-md glass").style("border-radius:14px;width:calc(100% - 32px)"):
+        if run and run.active:
+            with ui.row().classes("items-center gap-2 no-wrap"):
+                ui.html('<div class="pulse"></div>')
+                ui.label("Claude is working…").classes("text-sm text-weight-medium")
+            ui.label(run.lines[-1][1][:70] if run.lines else "Starting").classes("muted text-xs q-mt-xs ellipsis-2-lines")
+            ui.link("Watch live →", "/runs").classes("text-xs text-primary")
+        else:
+            last = db.runs(1)
+            ui.label("Last run").classes("muted text-xs text-uppercase")
+            if last:
+                r = last[0]
+                color = {"done": "positive", "failed": "negative"}.get(r["status"], "grey")
+                with ui.row().classes("items-center gap-2"):
+                    ui.icon("circle", size="9px", color=color)
+                    ui.label(fmt_date(r["started_at"])).classes("text-sm")
+            else:
+                ui.label("No runs yet").classes("text-sm")
+            info = system.schedule_info()
+            if info.get("Next Run Time") and info["Next Run Time"] != "N/A":
+                ui.label(f"Next: {info['Next Run Time']}").classes("muted text-xs q-mt-xs")
+
+
+def run_buttons() -> None:
+    def go(dry: bool = False) -> None:
+        r = runner.start("manual", runner.scan_prompt(config.load(), dry_run=dry))
+        if r is None:
+            ui.notify("A run is already in progress.", type="warning")
+        else:
+            ui.navigate.to("/runs")
+    with ui.row().classes("gap-2"):
+        ui.button("Add job", icon="add", on_click=lambda: add_job_dialog()).props("flat").classes("ghost-btn")
+        ui.button("Find jobs now", icon="travel_explore", on_click=lambda: go()).classes("grad-btn")
+
+
+def page_timer(refreshers: list[Callable[[], None]]) -> None:
+    """Refresh live bits while a run is going, and once more when it finishes."""
+    state = {"was_active": False}
+
+    def tick() -> None:
+        run = runner.current()
+        active = bool(run and run.active)
+        if active or state["was_active"]:
+            run_badge.refresh()
+            if state["was_active"] and not active:
+                for f in refreshers:
+                    f()
+        state["was_active"] = active
+    ui.timer(1.5, tick)
+
+
+# ───────────────────────────── job detail panel ─────────────────────────────
+
+def open_job(job_id: int, on_change: Callable[[], None] | None = None) -> None:
+    job = db.job(job_id)
+    if not job:
+        return
+    changed = {"v": False}
+
+    def mark() -> None:
+        changed["v"] = True
+
+    def closed() -> None:
+        if changed["v"] and on_change:
+            on_change()
+
+    with ui.dialog().props("position=right full-height") as dlg, ui.card().classes("detail q-pa-none"):
+        dlg.on("hide", lambda: closed())
+        with ui.column().classes("w-full q-pa-lg gap-3"):
+            with ui.row().classes("w-full items-start no-wrap gap-4"):
+                theme.ring(job.get("score"), large=True)
+                with ui.column().classes("gap-0 col"):
+                    ui.label(job.get("company") or "").classes("muted text-sm text-weight-bold text-uppercase")
+                    ui.label(job.get("title") or "").classes("h-title text-2xl")
+                    ui.html(f'<div class="q-mt-xs" style="display:flex;gap:6px;flex-wrap:wrap">'
+                            f'<span class="chip">{E(job.get("location") or "Location unknown")}</span>'
+                            f'<span class="chip">{E(job.get("source") or "")}</span>{chips(job)}</div>')
+                with ui.column().classes("items-end gap-2"):
+                    ui.button(icon="close", on_click=dlg.close).props("flat round dense")
+                    st = ui.select({s: l for s, l, _ in db.STATUSES}, value=job["status"], label="Status") \
+                        .props("outlined dense options-dense").classes("w-44")
+
+                    def status_changed(e) -> None:
+                        db.set_status(job_id, e.value)
+                        mark()
+                        timeline.refresh()
+                        ui.notify(f"Moved to {db.LABEL[e.value]}", type="positive")
+                    st.on_value_change(status_changed)
+            with ui.row().classes("gap-2"):
+                if job.get("url"):
+                    ui.button("Open posting", icon="open_in_new",
+                              on_click=lambda: ui.navigate.to(job["url"], new_tab=True)).props("flat").classes("ghost-btn")
+                if job.get("resume_url"):
+                    ui.button("Open résumé in Google Docs", icon="description",
+                              on_click=lambda: ui.navigate.to(job["resume_url"], new_tab=True)).props("flat").classes("ghost-btn")
+                ui.button("Build résumé" if not job.get("resume_count") else "Rebuild résumé", icon="auto_awesome",
+                          on_click=lambda: build_dialog(job)).classes("grad-btn")
+
+            with ui.tabs().classes("w-full").props("align=left inline-label no-caps active-color=white indicator-color=primary") as tabs:
+                t_over = ui.tab("Overview", icon="insights")
+                t_res = ui.tab("Résumé", icon="description")
+                t_notes = ui.tab("Notes", icon="edit_note")
+                t_time = ui.tab("Timeline", icon="timeline")
+            with ui.tab_panels(tabs, value=t_over).classes("w-full bg-transparent").props("animated"):
+                with ui.tab_panel(t_over).classes("q-pa-none"):
+                    overview(job)
+                with ui.tab_panel(t_res).classes("q-pa-none"):
+                    resume_panel(job)
+                with ui.tab_panel(t_notes).classes("q-pa-none"):
+                    notes_panel(job, mark)
+                with ui.tab_panel(t_time).classes("q-pa-none"):
+                    @ui.refreshable
+                    def timeline() -> None:
+                        timeline_panel(job_id)
+                    timeline()
+    dlg.open()
+
+
+def bullet_block(title: str, items: list[str], icon: str, color: str) -> None:
+    if not items:
+        return
+    with ui.card().classes("glass w-full q-pa-md"):
+        with ui.row().classes("items-center gap-2"):
+            ui.icon(icon, color=color, size="18px")
+            ui.label(title).classes("section-h q-ma-none")
+        ui.html('<ul class="bul q-my-xs q-pl-md">' + "".join(f"<li>{E(i)}</li>" for i in items) + "</ul>")
+
+
+def overview(job: dict[str, Any]) -> None:
+    fit = job.get("fit") or {}
+    with ui.column().classes("w-full gap-3"):
+        if job.get("reason"):
+            with ui.card().classes("glass w-full q-pa-md"):
+                ui.label("Decision").classes("section-h")
+                ui.label(f"{(job.get('decision') or '').replace('_', ' ').title()}: {job['reason']}")
+        with ui.row().classes("w-full gap-3 no-wrap items-stretch"):
+            with ui.column().classes("col gap-3"):
+                bullet_block("Why it fits", fit.get("why", []), "verified", "positive")
+                bullet_block("Talking points", fit.get("talking_points") or fit.get("talk", []), "record_voice_over", "info")
+            with ui.column().classes("col gap-3"):
+                bullet_block("Gaps to address", fit.get("gaps", []), "report", "warning")
+                bullet_block("Flags", fit.get("flags", []), "flag", "negative")
+        if not any(fit.values()) if fit else True:
+            ui.label("No analysis yet. Build a résumé to have Claude score this job and fill this in.").classes("muted")
+        if job.get("description"):
+            with ui.expansion("Posting details", icon="article").classes("glass w-full"):
+                ui.markdown(job["description"]).classes("q-pa-sm")
+        with ui.row().classes("muted text-xs gap-4"):
+            ui.label(f"First seen {fmt_date(job.get('first_seen'))}")
+            ui.label(f"Key: {job['key']}")
+
+
+def resume_panel(job: dict[str, Any]) -> None:
+    versions = db.resumes(job["id"])
+    if not versions:
+        with ui.column().classes("w-full items-center q-pa-xl gap-2"):
+            ui.icon("description", size="48px").classes("muted")
+            ui.label("No résumé for this job yet.").classes("text-lg")
+            ui.label("Use Build résumé to have Claude tailor one from your master history.").classes("muted")
+        return
+    sel = {"v": versions[0]}
+
+    @ui.refreshable
+    def pane() -> None:
+        v = sel["v"]
+        with ui.row().classes("w-full items-center gap-2"):
+            ui.label(f"Version {v['version']}").classes("text-weight-bold")
+            ui.label(fmt_date(v["created_at"])).classes("muted text-sm")
+            if v.get("instructions"):
+                ui.html(f'<span class="chip acc">“{E(v["instructions"][:80])}”</span>')
+            ui.space()
+            if v.get("drive_url"):
+                ui.button("Google Docs", icon="open_in_new",
+                          on_click=lambda: ui.navigate.to(v["drive_url"], new_tab=True)).props("flat dense").classes("ghost-btn")
+        src = resume_src(v.get("html_path", ""))
+        if src:
+            ui.html(f'<iframe class="preview-frame q-mt-sm" src="{E(src)}"></iframe>').classes("w-full")
+        else:
+            with ui.card().classes("glass w-full q-pa-lg q-mt-sm items-center"):
+                ui.label("No local preview for this version (it was built before previews existed).").classes("muted")
+                if v.get("drive_url"):
+                    ui.button("Open in Google Docs", on_click=lambda: ui.navigate.to(v["drive_url"], new_tab=True)) \
+                        .classes("grad-btn")
+
+    if len(versions) > 1:
+        ui.select({v["version"]: f"v{v['version']} · {fmt_date(v['created_at'])}" for v in versions},
+                  value=versions[0]["version"], label="Version",
+                  on_change=lambda e: (sel.update(v=next(x for x in versions if x["version"] == e.value)), pane.refresh())) \
+            .props("outlined dense").classes("w-60 q-mb-sm")
+    pane()
+
+
+def notes_panel(job: dict[str, Any], mark: Callable[[], None]) -> None:
+    with ui.row().classes("w-full gap-3 no-wrap"):
+        nxt = ui.input("Next step", value=job.get("next_step") or "", placeholder="e.g. Follow up with recruiter") \
+            .props("outlined dense").classes("col")
+        with ui.input("Due", value=job.get("next_date") or "").props("outlined dense").classes("w-44") as due:
+            with ui.menu().props("no-parent-event") as menu:
+                with ui.date().bind_value(due).props("dark"):
+                    with ui.row().classes("justify-end"):
+                        ui.button("Close", on_click=menu.close).props("flat")
+            with due.add_slot("append"):
+                ui.icon("event").on("click", menu.open).classes("cursor-pointer")
+    with ui.row().classes("w-full gap-3 no-wrap q-mt-sm"):
+        editor = ui.textarea("Notes (Markdown)", value=job.get("notes") or "",
+                             placeholder="Recruiter name, interview prep, salary talk, follow-ups…") \
+            .props("outlined autogrow input-style='min-height:340px'").classes("col")
+        with ui.card().classes("glass col q-pa-md"):
+            ui.label("Preview").classes("section-h")
+            preview = ui.markdown(job.get("notes") or "_Nothing yet._")
+    saved = ui.label("").classes("muted text-xs")
+
+    def save() -> None:
+        db.update_fields(job["id"], notes=editor.value or "", next_step=nxt.value or "", next_date=due.value or "")
+        preview.set_content(editor.value or "_Nothing yet._")
+        saved.text = f"Saved {datetime.now():%I:%M:%S %p}"
+        mark()
+    for el in (editor, nxt, due):
+        el.on("blur", save)
+    due.on_value_change(lambda _: save())
+    editor.on_value_change(lambda e: preview.set_content(e.value or "_Nothing yet._"))
+
+
+def timeline_panel(job_id: int) -> None:
+    evs = db.events(job_id)
+    with ui.column().classes("w-full gap-0 q-pt-sm"):
+        for e in evs:
+            color = db.COLOR.get(e.get("to_status") or "", "#7c5cff")
+            with ui.row().classes("no-wrap gap-3 q-py-sm items-start"):
+                ui.html(f'<div class="timeline-dot" style="background:{color};box-shadow:0 0 10px {color}"></div>')
+                with ui.column().classes("gap-0"):
+                    if e["kind"] == "status" and e.get("from_status"):
+                        txt = f"{db.LABEL.get(e['from_status'], e['from_status'])} → {db.LABEL.get(e['to_status'], e['to_status'])}"
+                    else:
+                        txt = e.get("text") or e["kind"]
+                    ui.label(txt).classes("text-weight-medium")
+                    sub = fmt_date(e["at"]) + (f" · {e['text']}" if e["kind"] == "status" and e.get("text") else "")
+                    ui.label(sub).classes("muted text-xs")
+        if not evs:
+            ui.label("No history yet.").classes("muted")
+
+
+def build_dialog(job: dict[str, Any]) -> None:
+    with ui.dialog() as d, ui.card().classes("glass q-pa-lg").style("width:620px;max-width:90vw"):
+        ui.label("Build a tailored résumé").classes("h-title text-xl")
+        ui.label(f"{job.get('company')} – {job.get('title')}").classes("muted")
+        desc = ui.textarea("Job description (optional)", value=job.get("description") or "",
+                           placeholder="Paste the posting text if Claude can't reach it (e.g. LinkedIn jobs).") \
+            .props("outlined autogrow input-style='max-height:220px'").classes("w-full q-mt-md")
+        notes = ui.textarea("Instructions for Claude", placeholder="e.g. Lead with the Postgres migration, keep it to one "
+                            "page, emphasize team leadership…").props("outlined autogrow").classes("w-full")
+        ui.label("Claude writes only from your master history and follows your profile rules. It never applies "
+                 "for you.").classes("muted text-xs")
+
+        def go() -> None:
+            if (desc.value or "") != (job.get("description") or ""):
+                db.update_fields(job["id"], description=desc.value or "")
+                job["description"] = desc.value or ""
+            req = runner.build_request(job, notes.value or "")
+            r = runner.start("build", f"/job-scout --build \"{req}\"")
+            d.close()
+            if r is None:
+                ui.notify("A run is already in progress. Try again when it finishes.", type="warning")
+            else:
+                ui.notify("Claude is building the résumé. You'll see it here when it's done.", type="positive")
+        with ui.row().classes("w-full justify-end gap-2 q-mt-md"):
+            ui.button("Cancel", on_click=d.close).props("flat").classes("ghost-btn")
+            ui.button("Build résumé", icon="auto_awesome", on_click=go).classes("grad-btn")
+    d.open()
+
+
+def add_job_dialog() -> None:
+    with ui.dialog() as d, ui.card().classes("glass q-pa-lg").style("width:640px;max-width:92vw"):
+        ui.label("Add a job").classes("h-title text-xl")
+        ui.label("Found something yourself? Track it here, then build a résumé for it.").classes("muted")
+        with ui.row().classes("w-full no-wrap gap-3 q-mt-md"):
+            company = ui.input("Company").props("outlined dense").classes("col")
+            title = ui.input("Title").props("outlined dense").classes("col")
+        url = ui.input("Link to the posting").props("outlined dense").classes("w-full")
+        with ui.row().classes("w-full no-wrap gap-3"):
+            loc = ui.input("Location").props("outlined dense").classes("col")
+            remote = ui.select(["remote", "hybrid", "onsite"], label="Arrangement").props("outlined dense").classes("col")
+            comp = ui.input("Pay").props("outlined dense").classes("col")
+        desc = ui.textarea("Job description", placeholder="Paste the posting text").props("outlined autogrow "
+                                                                                           "input-style='max-height:240px'").classes("w-full")
+
+        def save(build: bool) -> None:
+            if not (company.value and title.value):
+                ui.notify("Company and title are required.", type="warning")
+                return
+            jid = ingest.add_manual(company.value, title.value, url.value or "", loc.value or "", comp.value or "",
+                                    desc.value or "", remote.value or "")
+            d.close()
+            ui.notify("Job added to Shortlisted.", type="positive")
+            if build:
+                build_dialog(db.job(jid))
+            else:
+                open_job(jid)
+        with ui.row().classes("w-full justify-end gap-2 q-mt-md"):
+            ui.button("Cancel", on_click=d.close).props("flat").classes("ghost-btn")
+            ui.button("Add", on_click=lambda: save(False)).props("flat").classes("ghost-btn")
+            ui.button("Add and build résumé", icon="auto_awesome", on_click=lambda: save(True)).classes("grad-btn")
+    d.open()
+
+
+# ───────────────────────────── pages ─────────────────────────────
+
+@ui.page("/")
+def dashboard() -> None:
+    frame("dashboard", "Dashboard", f"{datetime.now():%A, %B %d}")
+
+    @ui.refreshable
+    def body() -> None:
+        c = db.counts()
+        active = sum(c.get(s, 0) for s in db.OPEN[1:])
+        tiles = [("Active pipeline", active, "rgba(124,92,255,.25)"),
+                 ("Résumés ready", c.get("resume_ready", 0), "rgba(56,189,248,.22)"),
+                 ("Applied", c.get("applied", 0) + c.get("screening", 0), "rgba(34,211,238,.22)"),
+                 ("Interviewing", c.get("interviewing", 0), "rgba(163,230,53,.2)"),
+                 ("Offers", c.get("offer", 0), "rgba(250,204,21,.22)")]
+        with ui.row().classes("w-full gap-4"):
+            for lbl, n, glow in tiles:
+                with ui.card().classes("glass stat").style(f"--glow:{glow}"):
+                    ui.label(lbl).classes("lbl")
+                    ui.label(str(n)).classes("num")
+        with ui.row().classes("w-full gap-4 no-wrap items-start"):
+            with ui.card().classes("glass col-7 q-pa-lg"):
+                with ui.row().classes("w-full items-center"):
+                    ui.label("Top matches waiting on you").classes("h-title text-lg")
+                    ui.space()
+                    ui.link("Open pipeline →", "/board").classes("text-primary text-sm")
+                top = db.jobs("j.status IN ('new','shortlisted','resume_ready') AND COALESCE(j.decision,'') NOT IN ('skip')")[:8]
+                for j in top:
+                    with ui.row().classes("w-full items-center no-wrap gap-3 q-py-sm cursor-pointer") \
+                            .on("click", lambda _, i=j["id"]: open_job(i, body.refresh)):
+                        theme.ring(j.get("score"))
+                        with ui.column().classes("gap-0 col"):
+                            ui.label(j["title"]).classes("text-weight-medium ellipsis")
+                            ui.label(f"{j['company']} · {j.get('location') or ''}").classes("muted text-xs ellipsis")
+                        ui.html(f'<span class="chip" style="color:{db.COLOR[j["status"]]}">{db.LABEL[j["status"]]}</span>')
+                if not top:
+                    ui.label("Nothing waiting. Run a search to find new jobs.").classes("muted q-mt-md")
+            with ui.column().classes("col gap-4"):
+                with ui.card().classes("glass w-full q-pa-lg"):
+                    ui.label("Funnel").classes("h-title text-lg q-mb-sm")
+                    peak = max([c.get(s, 0) for s in db.OPEN] + [1])
+                    for s in db.OPEN:
+                        n = c.get(s, 0)
+                        with ui.row().classes("w-full items-center no-wrap gap-3 q-py-xs"):
+                            ui.label(db.LABEL[s]).classes("text-sm w-28")
+                            ui.html(f'<div style="flex:1"><div class="funnel-bar" style="width:{max(n / peak * 100, 2):.0f}%;'
+                                    f'background:{db.COLOR[s]};opacity:.85"></div></div>').classes("col")
+                            ui.label(str(n)).classes("text-sm w-8 text-right")
+                with ui.card().classes("glass w-full q-pa-lg"):
+                    ui.label("Coming up").classes("h-title text-lg q-mb-sm")
+                    due = db.jobs("COALESCE(j.next_step,'') <> '' AND j.status NOT IN ('rejected','withdrawn','skipped')")
+                    due.sort(key=lambda x: x.get("next_date") or "9999")
+                    for j in due[:6]:
+                        with ui.row().classes("w-full no-wrap gap-3 cursor-pointer q-py-xs") \
+                                .on("click", lambda _, i=j["id"]: open_job(i, body.refresh)):
+                            ui.icon("event", color="primary")
+                            with ui.column().classes("gap-0"):
+                                ui.label(j["next_step"]).classes("text-sm text-weight-medium")
+                                ui.label(f"{j['company']} · {fmt_date(j.get('next_date')) or 'no date'}").classes("muted text-xs")
+                    if not due:
+                        ui.label("Add a next step in a job's Notes tab to see it here.").classes("muted text-sm")
+    body()
+    page_timer([body.refresh])
+
+
+@ui.page("/board")
+def board() -> None:
+    frame("board", "Pipeline", "Drag a card to move it through your application workflow.")
+    opts = {"min": 60, "closed": False}
+    drag: dict[str, int | None] = {"id": None}
+
+    @ui.refreshable
+    def lanes() -> None:
+        all_jobs = db.jobs()
+        statuses = db.OPEN + (db.CLOSED if opts["closed"] else [])
+        with ui.element("div").classes("board w-full"):
+            for s in statuses:
+                items = [j for j in all_jobs if j["status"] == s
+                         and (s != "new" or (j.get("score") or 0) >= opts["min"])]
+                lane = ui.element("div").classes("lane glass")
+                with lane:
+                    ui.html(f'<div class="lane-head"><span class="lane-dot" style="background:{db.COLOR[s]};color:{db.COLOR[s]}">'
+                            f'</span>{db.LABEL[s]}<span class="lane-count">{len(items)}</span></div>')
+                    for j in items:
+                        card = ui.element("div").classes("jcard").props("draggable=true")
+                        with card:
+                            with ui.row().classes("no-wrap items-start gap-2"):
+                                with ui.column().classes("gap-0 col"):
+                                    ui.label(j.get("company") or "").classes("co ellipsis")
+                                    ui.label(j.get("title") or "").classes("ti")
+                                theme.ring(j.get("score"))
+                            ui.html(f'<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:8px">{chips(j)}</div>')
+                        card.on("dragstart", lambda _, i=j["id"]: drag.update(id=i))
+                        card.on("click", lambda _, i=j["id"]: open_job(i, lanes.refresh))
+                lane.on("dragover.prevent", lambda _, l=lane: l.classes(add="drag-over"))
+                lane.on("dragleave", lambda _, l=lane: l.classes(remove="drag-over"))
+                lane.on("drop", lambda _, st=s: dropped(st))
+
+    def dropped(status: str) -> None:
+        if drag["id"] is not None:
+            db.set_status(drag["id"], status)
+            ui.notify(f"Moved to {db.LABEL[status]}", type="positive", position="bottom")
+            drag["id"] = None
+        lanes.refresh()
+
+    with ui.row().classes("items-center gap-6"):
+        with ui.row().classes("items-center gap-2"):
+            ui.label("Hide new jobs scoring under").classes("muted text-sm")
+            ui.slider(min=0, max=90, step=5, value=opts["min"],
+                      on_change=lambda e: (opts.update(min=e.value), lanes.refresh())).props("label-always dense").classes("w-48")
+        ui.switch("Show closed (rejected, withdrawn, skipped)", value=False,
+                  on_change=lambda e: (opts.update(closed=e.value), lanes.refresh())).classes("muted")
+    lanes()
+    page_timer([lanes.refresh])
+
+
+@ui.page("/jobs")
+def jobs_page() -> None:
+    frame("jobs", "All jobs", "Everything Job Scout has found or you've added.")
+    cols = [
+        {"name": "score", "label": "Score", "field": "score", "sortable": True, "align": "left"},
+        {"name": "company", "label": "Company", "field": "company", "sortable": True, "align": "left"},
+        {"name": "title", "label": "Title", "field": "title", "sortable": True, "align": "left",
+         "style": "max-width:380px;white-space:normal"},
+        {"name": "location", "label": "Location", "field": "location", "sortable": True, "align": "left"},
+        {"name": "comp", "label": "Pay", "field": "comp", "align": "left"},
+        {"name": "source", "label": "Source", "field": "source", "sortable": True, "align": "left"},
+        {"name": "status", "label": "Status", "field": "status_label", "sortable": True, "align": "left"},
+        {"name": "resume", "label": "Résumé", "field": "resume_count", "align": "center"},
+        {"name": "first_seen", "label": "Found", "field": "first_seen", "sortable": True, "align": "left"},
+    ]
+    state = {"status": "all"}
+
+    with ui.row().classes("w-full items-center gap-3"):
+        search = ui.input(placeholder="Search company, title, location…").props("outlined dense clearable") \
+            .classes("w-96").props("prepend-inner-icon=search")
+        ui.toggle({"all": "All", "open": "Open", "closed": "Closed"}, value="all",
+                  on_change=lambda e: (state.update(status=e.value), refresh())).props("no-caps rounded unelevated "
+                                                                                     "toggle-color=primary")
+
+    def rows() -> list[dict[str, Any]]:
+        out = []
+        for j in db.jobs():
+            if state["status"] == "open" and j["status"] not in db.OPEN:
+                continue
+            if state["status"] == "closed" and j["status"] in db.OPEN:
+                continue
+            out.append({k: j.get(k) for k in ("id", "score", "company", "title", "location", "comp", "source",
+                                               "status", "resume_count", "first_seen")}
+                       | {"status_label": db.LABEL.get(j["status"], j["status"]), "color": db.COLOR.get(j["status"])})
+        return out
+
+    with ui.card().classes("glass w-full q-pa-sm"):
+        table = ui.table(columns=cols, rows=rows(), row_key="id", pagination={"rowsPerPage": 25, "sortBy": "score",
+                                                                                 "descending": True}) \
+            .props("flat dark").classes("w-full bg-transparent")
+    table.bind_filter_from(search, "value")
+    table.add_slot("body-cell-score", r'''<q-td :props="props"><div class="ring" :style="{'--p': props.value||0,
+        '--c': props.value>=80?'#34d399':props.value>=70?'#22d3ee':props.value>=60?'#a78bfa':'#64748b',
+        width:'34px',height:'34px'}"><span style="width:26px;height:26px;font-size:11px">{{ props.value ?? '–' }}</span>
+        </div></q-td>''')
+    table.add_slot("body-cell-status", r'''<q-td :props="props"><span class="chip" :style="{color: props.row.color}">
+        {{ props.value }}</span></q-td>''')
+    table.add_slot("body-cell-resume", r'''<q-td :props="props"><q-icon v-if="props.value" name="description"
+        color="info" size="18px"/></q-td>''')
+    table.on("rowClick", lambda e: open_job(e.args[1]["id"], refresh))
+
+    def refresh() -> None:
+        table.rows = rows()
+        table.update()
+    page_timer([refresh])
+
+
+@ui.page("/runs")
+def runs_page() -> None:
+    frame("runs", "Runs", "Searches and résumé builds Claude has run for you.")
+    with ui.row().classes("w-full gap-4 no-wrap items-start"):
+        with ui.card().classes("glass col-8 q-pa-lg"):
+            with ui.row().classes("w-full items-center"):
+                ui.label("Live").classes("h-title text-lg")
+                status = ui.label("").classes("muted text-sm")
+                ui.space()
+                cancel_btn = ui.button("Stop", icon="stop", on_click=runner.cancel).props("flat dense").classes("ghost-btn")
+            log = ui.log(max_lines=2000).classes("console w-full q-mt-sm").style("height:56vh")
+        with ui.column().classes("col gap-4"):
+            with ui.card().classes("glass w-full q-pa-lg"):
+                ui.label("Run a search").classes("h-title text-lg")
+                ui.label("Uses the options in Settings › Search.").classes("muted text-sm")
+                with ui.row().classes("gap-2 q-mt-sm"):
+                    ui.button("Find jobs now", icon="travel_explore",
+                              on_click=lambda: start(False)).classes("grad-btn")
+                    ui.button("Dry run", icon="science", on_click=lambda: start(True)).props("flat").classes("ghost-btn")
+                ui.label("A dry run finds and scores jobs but writes nothing.").classes("muted text-xs q-mt-xs")
+            with ui.card().classes("glass w-full q-pa-lg"):
+                ui.label("History").classes("h-title text-lg q-mb-sm")
+                history_box = ui.column().classes("w-full gap-1")
+
+    shown = {"n": 0, "run": None}
+
+    def start(dry: bool) -> None:
+        if runner.start("manual", runner.scan_prompt(config.load(), dry_run=dry)) is None:
+            ui.notify("A run is already in progress.", type="warning")
+
+    def history() -> None:
+        history_box.clear()
+        with history_box:
+            for r in db.runs(15):
+                icon, color = {"done": ("check_circle", "positive"), "failed": ("error", "negative"),
+                               "running": ("autorenew", "info")}.get(r["status"], ("remove_circle", "grey"))
+                with ui.expansion(f"{fmt_date(r['started_at'])} · {r['kind']}", icon=icon).classes("w-full") \
+                        .props(f"dense header-class=text-{color}"):
+                    ui.label(r["prompt"]).classes("muted text-xs")
+                    ui.markdown(r.get("summary") or "_No summary._").classes("text-sm")
+                    if r.get("log_path"):
+                        ui.button("Open full log", on_click=lambda _, p=r["log_path"]: open_path(p)) \
+                            .props("flat dense no-caps").classes("text-primary")
+            if not db.runs(1):
+                ui.label("No runs yet.").classes("muted text-sm")
+
+    def tick() -> None:
+        run = runner.current()
+        if run is not shown["run"]:
+            shown.update(run=run, n=0)
+            log.clear()
+        if run:
+            for kind, text in run.lines[shown["n"]:]:
+                prefix = {"tool": "  ⚙ ", "error": "✖ ", "info": "● "}.get(kind, "")
+                log.push(prefix + text)
+            if len(run.lines) > shown["n"] and not run.active:
+                history()
+            shown["n"] = len(run.lines)
+            elapsed = int(__import__("time").time() - run.started)
+            status.text = f"{run.status} · {elapsed // 60}m {elapsed % 60:02d}s" + \
+                          (f" · ${run.cost:.2f}" if run.cost else "")
+            cancel_btn.set_visibility(run.active)
+        else:
+            status.text = "Idle"
+            cancel_btn.set_visibility(False)
+            if not shown["n"]:
+                log.push("No run yet in this session. Click Find jobs now to start one.")
+                shown["n"] = -1
+        run_badge.refresh()
+    history()
+    ui.timer(1.0, tick)
+
+
+@ui.page("/settings")
+def settings_page() -> None:
+    frame("settings", "Settings", "What to look for, where to look, and when.")
+    cfg = config.load()
+    with ui.tabs().props("align=left no-caps inline-label indicator-color=primary").classes("w-full") as tabs:
+        t_req = ui.tab("Requirements", icon="checklist")
+        t_prof = ui.tab("Profile", icon="badge")
+        t_search = ui.tab("Search", icon="travel_explore")
+        t_sched = ui.tab("Schedule", icon="schedule")
+        t_setup = ui.tab("Setup check", icon="health_and_safety")
+        t_adv = ui.tab("Advanced", icon="settings")
+    with ui.tab_panels(tabs, value=t_setup if not cfg.get("setup_done") else t_req) \
+            .classes("w-full bg-transparent").props("animated"):
+        for tab, path, help_text in (
+                (t_req, paths.REQUIREMENTS, "Target roles, deal-breakers, sources and your résumé header. Claude reads this "
+                                            "file fresh on every run."),
+                (t_prof, paths.PROFILE, "Where your master work history lives and the private rules every résumé must "
+                                        "follow. This stays on this computer.")):
+            with ui.tab_panel(tab).classes("q-pa-none"):
+                md_editor(path, help_text)
+        with ui.tab_panel(t_search).classes("q-pa-none"):
+            search_settings(cfg)
+        with ui.tab_panel(t_sched).classes("q-pa-none"):
+            schedule_settings(cfg)
+        with ui.tab_panel(t_setup).classes("q-pa-none"):
+            setup_check()
+        with ui.tab_panel(t_adv).classes("q-pa-none"):
+            advanced_settings(cfg)
+
+
+def md_editor(path: Path, help_text: str) -> None:
+    with ui.card().classes("glass w-full q-pa-lg"):
+        with ui.row().classes("w-full items-center"):
+            ui.label(help_text).classes("muted col")
+            ui.button("Open in Notepad", icon="open_in_new", on_click=lambda: open_path(path)).props("flat dense") \
+                .classes("ghost-btn")
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        ed = ui.codemirror(text, language="Markdown", theme="tokyoNight", line_wrapping=True) \
+            .classes("w-full q-mt-md").style("height:58vh")
+        todo = ui.label("").classes("text-warning text-sm")
+
+        def count() -> None:
+            n = system.todo_count(ed.value or "")
+            todo.text = f"{n} TODO field(s) still to fill in." if n else ""
+        count()
+
+        def save() -> None:
+            path.write_text(ed.value or "", encoding="utf-8")
+            count()
+            ui.notify(f"Saved {path.name}", type="positive")
+        with ui.row().classes("w-full justify-end q-mt-sm"):
+            ui.button("Save", icon="save", on_click=save).classes("grad-btn")
+
+
+def search_settings(cfg: dict[str, Any]) -> None:
+    r = cfg["run"]
+    with ui.card().classes("glass w-full q-pa-lg gap-4"):
+        ui.label("Sources").classes("section-h")
+        boxes = {k: ui.checkbox(label, value=k in r["sources"]) for k, label in SOURCES}
+        ui.label("LinkedIn jobs are read only from the alert emails LinkedIn sends you. JobScout never opens "
+                 "linkedin.com. Set up job alerts on each site to feed it, and add other alert senders and Upwork "
+                 "keywords in Requirements.").classes("muted text-sm")
+        ui.separator().classes("q-my-sm")
+        ui.label("Each run").classes("section-h")
+        with ui.row().classes("gap-6 items-end"):
+            mx = ui.number("Most résumés per run", value=r["max"], min=0, max=20).props("outlined dense").classes("w-48")
+            ms = ui.number("Build résumés for scores of at least", value=r["min_score"], min=0, max=100) \
+                .props("outlined dense").classes("w-64")
+            since = ui.select({"1d": "1 day", "2d": "2 days", "3d": "3 days", "7d": "1 week", "14d": "2 weeks"},
+                              value=r["since"], label="Look back in email").props("outlined dense").classes("w-48")
+
+        def save() -> None:
+            cfg["run"] = {"max": int(mx.value or 0), "min_score": int(ms.value or 0), "since": since.value,
+                          "sources": [k for k, b in boxes.items() if b.value]}
+            config.save(cfg)
+            ui.notify("Search settings saved", type="positive")
+        with ui.row().classes("w-full justify-end"):
+            ui.button("Save", icon="save", on_click=save).classes("grad-btn")
+
+
+def schedule_settings(cfg: dict[str, Any]) -> None:
+    s = cfg["schedule"]
+    with ui.card().classes("glass w-full q-pa-lg gap-4"):
+        ui.label("Run Job Scout automatically. Windows runs it in the background at this time, even when the app "
+                 "is closed (your computer needs to be on and you need to be signed in).").classes("muted")
+        enabled = ui.switch("Run automatically", value=s["enabled"])
+        with ui.row().classes("items-center gap-6"):
+            t = ui.input("Time", value=s["time"]).props("outlined dense mask=time").classes("w-32")
+            with t.add_slot("append"):
+                with ui.icon("access_time").classes("cursor-pointer"):
+                    with ui.menu():
+                        ui.time().bind_value(t).props("dark format24h")
+            days = ui.toggle(DAYS, value=None).props("no-caps unelevated toggle-color=primary").style("display:none")
+            chosen = set(s["days"])
+            day_row = ui.row().classes("gap-1")
+
+            def draw_days() -> None:
+                day_row.clear()
+                with day_row:
+                    for d in DAYS:
+                        ui.button(d.title()[:3], on_click=lambda _, d=d: (chosen.symmetric_difference_update({d}), draw_days())) \
+                            .props(f"{'unelevated color=primary' if d in chosen else 'outline color=grey-7'} no-caps dense") \
+                            .classes("q-px-sm").style("border-radius:10px;min-width:48px")
+            draw_days()
+            del days
+        info = ui.label("").classes("muted text-sm")
+
+        def show_info() -> None:
+            i = system.schedule_info()
+            info.text = (f"Scheduled. Next run: {i.get('Next Run Time', '?')} · Last result: {i.get('Last Result', '?')}"
+                         if i else "Not scheduled.")
+        show_info()
+
+        def save() -> None:
+            ordered = [d for d in DAYS if d in chosen]
+            cfg["schedule"] = {"enabled": enabled.value, "time": t.value or "07:30", "days": ordered}
+            config.save(cfg)
+            ok, msg = (system.schedule_set(cfg["schedule"]["time"], ordered) if enabled.value else system.schedule_clear())
+            ui.notify("Schedule saved" if ok else f"Windows said: {msg}", type="positive" if ok else "negative")
+            show_info()
+            run_badge.refresh()
+        with ui.row().classes("w-full justify-end"):
+            ui.button("Save schedule", icon="save", on_click=save).classes("grad-btn")
+
+
+@ui.refreshable
+def setup_check() -> None:
+    with ui.card().classes("glass w-full q-pa-lg gap-3"):
+        ui.label("Everything JobScout needs, checked.").classes("h-title text-lg")
+        for c in system.checks():
+            with ui.row().classes("w-full items-center no-wrap gap-3 q-py-xs"):
+                ui.icon("check_circle" if c["ok"] else "error", color="positive" if c["ok"] else "warning", size="22px")
+                with ui.column().classes("gap-0 col"):
+                    ui.label(c["name"]).classes("text-weight-medium")
+                    ui.label(c["detail"]).classes("muted text-sm")
+                if c.get("fix") == "skill":
+                    ui.button("Install skill", on_click=lambda: (system.install_skill(), setup_check.refresh(),
+                                                                 ui.notify("Skill installed", type="positive"))) \
+                        .classes("grad-btn")
+        ui.separator()
+        ui.label("Connectors").classes("section-h")
+        ui.markdown("Job Scout reads **Gmail** job alerts and writes résumés to **Google Drive**, and can search "
+                    "**Upwork**. Turn these connectors on at **claude.ai → Settings → Connectors**, signed in with "
+                    "the same account you use in Claude Code. A test run (Runs › Dry run) shows any that are missing.") \
+            .classes("muted text-sm")
+        ui.separator()
+        with ui.row().classes("gap-2"):
+            ui.button("Open data folder", icon="folder_open", on_click=lambda: open_path(paths.DATA)).props("flat") \
+                .classes("ghost-btn")
+
+            def legacy() -> None:
+                n = ingest.import_legacy_tracker()
+                ui.notify(f"Imported {n} jobs from tracker.csv", type="positive")
+            if paths.LEGACY_TRACKER.exists():
+                ui.button("Import old tracker.csv", icon="upload", on_click=legacy).props("flat").classes("ghost-btn")
+
+            def done() -> None:
+                cfg = config.load()
+                cfg["setup_done"] = True
+                config.save(cfg)
+                ui.navigate.to("/")
+            ui.button("I'm all set", icon="rocket_launch", on_click=done).classes("grad-btn")
+
+
+def advanced_settings(cfg: dict[str, Any]) -> None:
+    with ui.card().classes("glass w-full q-pa-lg gap-3"):
+        native = ui.switch("Open as an app window (off: open in your browser)", value=cfg["app"]["native_window"])
+        cpath = ui.input("Claude Code path (leave empty to find it automatically)", value=cfg["app"]["claude_path"]) \
+            .props("outlined dense").classes("w-full")
+        model = ui.input("Model (leave empty for your Claude Code default)", value=cfg["app"]["model"]) \
+            .props("outlined dense").classes("w-96")
+        ui.label("Tools a background run may use without asking").classes("section-h q-mt-md")
+        ui.label("Kept narrow on purpose: job postings are untrusted text, so runs can't send email, send messages or "
+                 "run general shell commands.").classes("muted text-sm")
+        tools = ui.textarea(value="\n".join(cfg["allowed_tools"])).props("outlined autogrow").classes("w-full")
+
+        def save() -> None:
+            cfg["app"] = {"native_window": native.value, "claude_path": cpath.value or "", "model": model.value or ""}
+            cfg["allowed_tools"] = [t.strip() for t in (tools.value or "").splitlines() if t.strip()]
+            config.save(cfg)
+            ui.notify("Saved. Window changes apply next launch.", type="positive")
+        with ui.row().classes("w-full justify-end gap-2"):
+            ui.button("Reset tools", on_click=lambda: tools.set_value("\n".join(config.DEFAULT_TOOLS))).props("flat") \
+                .classes("ghost-btn")
+            ui.button("Save", icon="save", on_click=save).classes("grad-btn")
+
+
+# ───────────────────────────── launch ─────────────────────────────
+
+def launch(browser: bool = False) -> None:
+    db.init()
+    ingest.import_legacy_tracker() if not db.jobs() else None
+    ingest.import_inbox()
+    app.add_static_files("/resume-files", str(paths.RESUMES))
+    cfg = config.load()
+    native = cfg["app"]["native_window"] and not browser
+    if native:
+        try:
+            import webview  # noqa: F401
+        except ImportError:
+            native = False
+    kwargs: dict[str, Any] = dict(title="JobScout", dark=True, reload=False, favicon=str(paths.APP_DIR / "assets" / "jobscout.png"), show_welcome_message=False)
+    if native:
+        from nicegui import native as nn
+        app.native.window_args["min_size"] = (1100, 700)
+        app.native.window_args["background_color"] = "#070a12"
+        kwargs |= dict(native=True, window_size=(1500, 950), port=nn.find_open_port())
+    else:
+        kwargs |= dict(port=8765)
+    ui.run(**kwargs)

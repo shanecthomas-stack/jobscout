@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+*.db
+*.log
+.nicegui/
+dist/
+build/
+# personal data never lives in the repo
+profile.md
+requirements.md
+!templates/*.md
+state.json
+tracker.csv

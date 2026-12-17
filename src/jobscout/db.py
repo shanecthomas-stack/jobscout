@@ -1,0 +1,186 @@
+"""SQLite tracker: jobs, résumé versions, status history and runs."""
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime
+from typing import Any, Iterator
+
+from . import paths
+
+# The application workflow, in board order. The last three are "closed" lanes.
+STATUSES = [
+    ("new", "New", "#64748b"),
+    ("shortlisted", "Shortlisted", "#a78bfa"),
+    ("resume_ready", "Résumé ready", "#38bdf8"),
+    ("applied", "Applied", "#22d3ee"),
+    ("screening", "Screening", "#34d399"),
+    ("interviewing", "Interviewing", "#a3e635"),
+    ("offer", "Offer", "#facc15"),
+    ("rejected", "Rejected", "#f87171"),
+    ("withdrawn", "Withdrawn", "#fb923c"),
+    ("skipped", "Skipped", "#475569"),
+]
+OPEN = [s for s, _, _ in STATUSES[:7]]
+CLOSED = [s for s, _, _ in STATUSES[7:]]
+LABEL = {s: l for s, l, _ in STATUSES}
+COLOR = {s: c for s, _, c in STATUSES}
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS jobs (
+    id INTEGER PRIMARY KEY,
+    key TEXT UNIQUE NOT NULL,
+    source TEXT, company TEXT, title TEXT, location TEXT, remote TEXT, comp TEXT, url TEXT,
+    score INTEGER, decision TEXT, reason TEXT,
+    status TEXT NOT NULL DEFAULT 'new',
+    first_seen TEXT, updated_at TEXT,
+    description TEXT DEFAULT '',
+    fit TEXT DEFAULT '{}',            -- JSON: why, gaps, talking_points, flags
+    notes TEXT DEFAULT '',            -- the user's own markdown notes
+    starred INTEGER DEFAULT 0,
+    next_step TEXT DEFAULT '', next_date TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS resumes (
+    id INTEGER PRIMARY KEY,
+    job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL, created_at TEXT,
+    drive_url TEXT, html_path TEXT, instructions TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY,
+    job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    at TEXT, kind TEXT, from_status TEXT, to_status TEXT, text TEXT
+);
+CREATE TABLE IF NOT EXISTS runs (
+    id INTEGER PRIMARY KEY,
+    started_at TEXT, finished_at TEXT, kind TEXT, prompt TEXT,
+    status TEXT, exit_code INTEGER, log_path TEXT, summary TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_jobs_status ON jobs(status);
+CREATE INDEX IF NOT EXISTS ix_events_job ON events(job_id);
+"""
+
+
+def now() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+@contextmanager
+def connect() -> Iterator[sqlite3.Connection]:
+    con = sqlite3.connect(paths.DB, timeout=10)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA foreign_keys = ON")
+    try:
+        yield con
+        con.commit()
+    finally:
+        con.close()
+
+
+def init() -> None:
+    paths.ensure()
+    with connect() as con:
+        con.execute("PRAGMA journal_mode = WAL")
+        con.executescript(SCHEMA)
+        # A run still marked "running" from an earlier session was interrupted (app closed or PC restarted).
+        con.execute("UPDATE runs SET status='interrupted', finished_at=COALESCE(finished_at, ?) WHERE status='running'",
+                    (now(),))
+
+
+def job_dict(row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    try:
+        d["fit"] = json.loads(d.get("fit") or "{}")
+    except json.JSONDecodeError:
+        d["fit"] = {}
+    return d
+
+
+def jobs(where: str = "1=1", args: tuple = ()) -> list[dict[str, Any]]:
+    with connect() as con:
+        rows = con.execute(
+            f"""SELECT j.*, (SELECT drive_url FROM resumes r WHERE r.job_id=j.id ORDER BY version DESC LIMIT 1) AS resume_url,
+                       (SELECT COUNT(*) FROM resumes r WHERE r.job_id=j.id) AS resume_count
+                FROM jobs j WHERE {where} ORDER BY COALESCE(score,0) DESC, first_seen DESC""", args).fetchall()
+    return [job_dict(r) for r in rows]
+
+
+def job(job_id: int) -> dict[str, Any] | None:
+    r = jobs("j.id = ?", (job_id,))
+    return r[0] if r else None
+
+
+def resumes(job_id: int) -> list[dict[str, Any]]:
+    with connect() as con:
+        return [dict(r) for r in con.execute(
+            "SELECT * FROM resumes WHERE job_id=? ORDER BY version DESC", (job_id,))]
+
+
+def events(job_id: int) -> list[dict[str, Any]]:
+    with connect() as con:
+        return [dict(r) for r in con.execute(
+            "SELECT * FROM events WHERE job_id=? ORDER BY at DESC, id DESC", (job_id,))]
+
+
+def add_event(con: sqlite3.Connection, job_id: int, kind: str, text: str = "",
+              from_status: str | None = None, to_status: str | None = None) -> None:
+    con.execute("INSERT INTO events(job_id, at, kind, from_status, to_status, text) VALUES (?,?,?,?,?,?)",
+                (job_id, now(), kind, from_status, to_status, text))
+
+
+def set_status(job_id: int, status: str, note: str = "") -> None:
+    with connect() as con:
+        old = con.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if not old or old["status"] == status:
+            return
+        con.execute("UPDATE jobs SET status=?, updated_at=? WHERE id=?", (status, now(), job_id))
+        add_event(con, job_id, "status", note, old["status"], status)
+
+
+def update_fields(job_id: int, **fields: Any) -> None:
+    if not fields:
+        return
+    cols = ", ".join(f"{k}=?" for k in fields)
+    with connect() as con:
+        con.execute(f"UPDATE jobs SET {cols}, updated_at=? WHERE id=?", (*fields.values(), now(), job_id))
+
+
+def add_note_event(job_id: int, text: str) -> None:
+    with connect() as con:
+        add_event(con, job_id, "note", text)
+
+
+def delete_job(job_id: int) -> None:
+    with connect() as con:
+        con.execute("DELETE FROM jobs WHERE id=?", (job_id,))
+
+
+def counts() -> dict[str, int]:
+    with connect() as con:
+        return {r["status"]: r["n"] for r in con.execute("SELECT status, COUNT(*) n FROM jobs GROUP BY status")}
+
+
+def runs(limit: int = 50) -> list[dict[str, Any]]:
+    with connect() as con:
+        return [dict(r) for r in con.execute("SELECT * FROM runs ORDER BY id DESC LIMIT ?", (limit,))]
+
+
+def start_run(kind: str, prompt: str, log_path: str) -> int:
+    with connect() as con:
+        cur = con.execute("INSERT INTO runs(started_at, kind, prompt, status, log_path) VALUES (?,?,?,?,?)",
+                          (now(), kind, prompt, "running", log_path))
+        return int(cur.lastrowid)
+
+
+def finish_run(run_id: int, status: str, exit_code: int | None, summary: str = "") -> None:
+    with connect() as con:
+        con.execute("UPDATE runs SET finished_at=?, status=?, exit_code=?, summary=? WHERE id=?",
+                    (now(), status, exit_code, summary, run_id))
+
+
+def write_seen() -> None:
+    """Export every tracked key so the skill can skip jobs it has already scored."""
+    with connect() as con:
+        keys = [r[0] for r in con.execute("SELECT key FROM jobs ORDER BY key")]
+    paths.SEEN.write_text("\n".join(keys) + ("\n" if keys else ""), encoding="utf-8")

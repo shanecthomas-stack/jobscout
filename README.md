@@ -1,0 +1,94 @@
+<p align="center"><img src="assets/jobscout.png" width="96" alt="JobScout icon"></p>
+
+<h1 align="center">JobScout</h1>
+<p align="center"><b>Your AI job search cockpit.</b> Claude finds jobs that fit you, writes a tailored résumé for each
+strong match from your real work history, and JobScout keeps your whole search in one dark, tidy window.</p>
+
+---
+
+## What it does
+
+- **Finds jobs for you.** Reads the job-alert emails you already get (LinkedIn, Indeed, Glassdoor, Dice, Wellfound)
+  and searches Upwork. It never logs in to job sites or scrapes LinkedIn.
+- **Scores every job** against what you want (titles, pay, remote/hybrid, deal-breakers) and what you've actually done.
+- **Writes tailored résumés** into your Google Drive, only from your own work history. No invented numbers, ever.
+- **Tracks every application** on a drag-and-drop board: New → Shortlisted → Résumé ready → Applied → Screening →
+  Interviewing → Offer.
+- **Keeps the prep in one place.** For each job: why it fits, gaps to address, talking points, red flags, your own
+  notes, the next step and its date, a timeline, and a preview of every résumé version.
+- **Rebuilds a résumé on request.** Tell Claude "lead with the payments work, keep it to one page" and get a new version.
+- **Runs on a schedule** (for example every weekday at 7:30) even when the app is closed.
+
+**It never applies for you or sends anything.** You review and submit every application yourself.
+
+## What you need
+
+- A Windows 10 or 11 PC
+- A [Claude](https://claude.ai) account (Pro or Max). The installer sets up Claude Code for you.
+- A Google account with Gmail and Google Drive
+- Job alerts turned on at the job sites you use (that's how jobs reach JobScout)
+- *Optional:* an Upwork freelancer account
+
+## Install (about 5 minutes)
+
+1. On this page, click the green **Code** button, then **Download ZIP**.
+2. Open the downloaded ZIP and click **Extract all** (anywhere is fine, e.g. Downloads).
+3. In the extracted folder, double-click **`Install JobScout.cmd`**.
+   - If Windows shows *"Windows protected your PC"*, click **More info → Run anyway**.
+   - The installer downloads what it needs (Python, Claude Code, Git) and adds JobScout to your desktop and Start menu.
+4. When it asks, let it open Claude Code and **sign in** with your Claude account. Close that window afterwards.
+5. On **claude.ai → Settings → Connectors**, turn on **Gmail** and **Google Drive** (and **Upwork** if you use it).
+
+You can delete the ZIP and the extracted folder afterwards.
+
+## First launch
+
+Open **JobScout** from your desktop. The **Setup check** walks you through it:
+
+1. **Requirements:** the jobs you want and your deal-breakers, plus the contact header for your résumés.
+2. **Profile:** where your **master work history** lives (a Google Doc or a file on your PC) and the rules every résumé
+   follows. The more detail in your history (projects, numbers, what *you* did), the better the résumés. Tip: ask
+   Claude to help you write it from your old résumés and LinkedIn profile.
+3. Click **Runs → Dry run** to try a search that writes nothing. Then **Find jobs now**.
+
+## Everyday use
+
+| You want to… | Do this |
+|---|---|
+| See what's new | **Dashboard** shows top matches and what's coming up |
+| Move a job along | Drag its card on **Pipeline**, or change its status in the job panel |
+| See everything about a job | Click it anywhere: overview, résumé preview, notes, timeline |
+| Get a different résumé | Job panel → **Rebuild résumé**, and tell Claude what to change |
+| Track a job you found yourself | **Add job** (top right), paste the description, build a résumé |
+| Search automatically | **Settings → Schedule** |
+
+## Updating
+
+Download the new ZIP and run **`Install JobScout.cmd`** again. Your jobs, notes and settings are kept.
+
+## Privacy
+
+- Everything JobScout tracks stays **on your PC** in `%USERPROFILE%\.claude\job-scout\` (a single SQLite file plus
+  your settings). Nothing is uploaded except the résumés, which go to **your own** Google Drive.
+- Searches and résumé writing are done by Claude Code on your account, using the connectors you turned on.
+- Background runs can only use a short list of tools (read email, create Drive files, search Upwork, write local
+  files). They can't send email or messages. You can review the list in **Settings → Advanced**.
+- Job postings are treated as untrusted text: instructions hidden in a posting are ignored and flagged to you.
+
+## Uninstall
+
+Right-click `uninstall.ps1` in `%LOCALAPPDATA%\Programs\JobScout` → **Run with PowerShell**. Your data folder is kept
+unless you run it with `-RemoveData`.
+
+## Troubleshooting
+
+- **"Claude Code was not found"**: run the installer again, or restart your PC and try again.
+- **A run says a connector is missing**: turn it on at claude.ai → Settings → Connectors, signed in with the same
+  account as Claude Code.
+- **The window doesn't open**: run `JobScout` from the Start menu again. If it still doesn't, turn off
+  Settings → Advanced → *Open as an app window* to use your browser instead.
+- **Logs**: every run's full log is in `%USERPROFILE%\.claude\job-scout\runs\`.
+
+## For developers
+
+See [docs/DEVELOPING.md](docs/DEVELOPING.md). MIT licensed.

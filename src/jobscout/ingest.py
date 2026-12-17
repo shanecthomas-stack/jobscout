@@ -1,0 +1,160 @@
+"""Bring results into the tracker: skill output (inbox/*.json), the old tracker.csv, manual adds.
+
+Inbox file format (written by the job-scout skill, one file per run):
+
+{
+  "run":  {"started": "...", "mode": "scan" | "build", "summary_url": "...", "notes": [...], "errors": [...]},
+  "jobs": [{
+      "key": "...", "source": "linkedin|upwork|indeed|manual|...",
+      "company": "...", "title": "...", "location": "...", "remote": "remote|hybrid|onsite|",
+      "comp": "...", "url": "...", "score": 0-100,
+      "decision": "tailored|next_up|below|skip", "reason": "one line",
+      "description": "posting text or summary",
+      "why": [...], "gaps": [...], "talking_points": [...], "flags": [...],
+      "resume": {"drive_url": "...", "html_file": "resumes/<slug>/<file>.html", "instructions": "..."}
+  }]
+}
+"""
+from __future__ import annotations
+
+import csv
+import hashlib
+import json
+import shutil
+from pathlib import Path
+from typing import Any
+
+from . import db, paths
+
+STATUS_FOR_DECISION = {"tailored": "resume_ready", "skip": "skipped"}
+FIT_KEYS = ("why", "gaps", "talking_points", "flags")
+
+
+def _key(j: dict[str, Any]) -> str:
+    if j.get("key"):
+        return str(j["key"]).strip()
+    return "|".join(str(j.get(k, "")).strip().lower() for k in ("company", "title", "location"))
+
+
+def upsert(j: dict[str, Any], con) -> tuple[int, bool]:
+    """Insert or merge one job. Never overwrites the user's status or notes. Returns (id, created)."""
+    key = _key(j)
+    fit = {k: j[k] for k in FIT_KEYS if j.get(k)}
+    row = con.execute("SELECT * FROM jobs WHERE key=?", (key,)).fetchone()
+    if row is None:
+        status = j.get("status") or STATUS_FOR_DECISION.get(j.get("decision", ""), "new")
+        cur = con.execute(
+            """INSERT INTO jobs(key, source, company, title, location, remote, comp, url, score, decision, reason,
+                                status, first_seen, updated_at, description, fit, notes)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (key, j.get("source", ""), j.get("company", ""), j.get("title", ""), j.get("location", ""),
+             j.get("remote", ""), j.get("comp", ""), j.get("url", ""), j.get("score"), j.get("decision", ""),
+             j.get("reason", ""), status, j.get("first_seen") or db.now()[:10], db.now(),
+             j.get("description", ""), json.dumps(fit), j.get("notes", "")))
+        job_id = int(cur.lastrowid)
+        db.add_event(con, job_id, "found", f"Found via {j.get('source') or 'unknown'}"
+                     + (f", score {j['score']}" if j.get("score") is not None else ""), None, status)
+        return job_id, True
+
+    job_id = row["id"]
+    merged_fit = json.loads(row["fit"] or "{}") | fit
+    updates = {"fit": json.dumps(merged_fit), "updated_at": db.now()}
+    for col in ("source", "company", "title", "location", "remote", "comp", "url", "score", "decision", "reason",
+                "description"):
+        if j.get(col) not in (None, ""):
+            updates[col] = j[col]
+    con.execute(f"UPDATE jobs SET {', '.join(f'{k}=?' for k in updates)} WHERE id=?", (*updates.values(), job_id))
+    return job_id, False
+
+
+def add_resume(con, job_id: int, drive_url: str, html_file: str, instructions: str = "") -> None:
+    if not (drive_url or html_file):
+        return
+    exists = con.execute("SELECT 1 FROM resumes WHERE job_id=? AND (drive_url=? AND html_path=?)",
+                         (job_id, drive_url, html_file)).fetchone()
+    if exists:
+        return
+    if drive_url:   # same Drive doc seen before without a local copy (e.g. from the old tracker): fill it in
+        old = con.execute("SELECT id, html_path FROM resumes WHERE job_id=? AND drive_url=?", (job_id, drive_url)).fetchone()
+        if old:
+            if html_file and not old["html_path"]:
+                con.execute("UPDATE resumes SET html_path=? WHERE id=?", (html_file, old["id"]))
+            return
+    v = con.execute("SELECT COALESCE(MAX(version),0)+1 FROM resumes WHERE job_id=?", (job_id,)).fetchone()[0]
+    con.execute("INSERT INTO resumes(job_id, version, created_at, drive_url, html_path, instructions) VALUES (?,?,?,?,?,?)",
+                (job_id, v, db.now(), drive_url, html_file, instructions))
+    db.add_event(con, job_id, "resume", f"Résumé v{v} built" + (f": {instructions}" if instructions else ""))
+    st = con.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()["status"]
+    if st in ("new", "shortlisted"):
+        con.execute("UPDATE jobs SET status='resume_ready' WHERE id=?", (job_id,))
+        db.add_event(con, job_id, "status", "", st, "resume_ready")
+
+
+def import_payload(data: dict[str, Any]) -> dict[str, int]:
+    stats = {"new": 0, "updated": 0, "resumes": 0}
+    with db.connect() as con:
+        for j in data.get("jobs", []):
+            job_id, created = upsert(j, con)
+            stats["new" if created else "updated"] += 1
+            r = j.get("resume") or {}
+            if r.get("drive_url") or r.get("html_file"):
+                add_resume(con, job_id, r.get("drive_url", ""), r.get("html_file", ""), r.get("instructions", ""))
+                stats["resumes"] += 1
+    return stats
+
+
+def import_inbox() -> dict[str, int]:
+    """Import every pending inbox file, then move it to inbox/processed."""
+    total = {"files": 0, "new": 0, "updated": 0, "resumes": 0, "errors": 0}
+    for f in sorted(paths.INBOX.glob("*.json")):
+        try:
+            stats = import_payload(json.loads(f.read_text(encoding="utf-8")))
+            for k, v in stats.items():
+                total[k] += v
+            total["files"] += 1
+            shutil.move(str(f), paths.INBOX / "processed" / f.name)
+        except (json.JSONDecodeError, OSError, KeyError, TypeError) as e:
+            total["errors"] += 1
+            f.rename(f.with_suffix(".bad"))
+            print(f"Could not import {f.name}: {e}")
+    db.write_seen()
+    return total
+
+
+LEGACY_STATUS = {"new": None, "applied": "applied", "skipped": "skipped", "interviewing": "interviewing",
+                 "rejected": "rejected"}
+
+
+def import_legacy_tracker(path: Path = paths.LEGACY_TRACKER) -> int:
+    """One-time import of the original skill's tracker.csv. Safe to run again."""
+    if not path.exists():
+        return 0
+    n = 0
+    with path.open(encoding="utf-8", newline="") as fh, db.connect() as con:
+        for r in csv.DictReader(fh):
+            j = {k: r.get(k, "") for k in ("key", "source", "company", "title", "location", "remote", "comp", "url",
+                                            "decision", "first_seen")}
+            j["score"] = int(r["score"]) if (r.get("score") or "").isdigit() else None
+            j["decision"] = {"next up": "next_up", "below threshold": "below"}.get(j["decision"], j["decision"])
+            j["reason"] = r.get("notes", "")
+            st = LEGACY_STATUS.get((r.get("status") or "").strip().lower())
+            if st:
+                j["status"] = st
+            job_id, created = upsert(j, con)
+            n += created
+            if r.get("resume_url"):
+                add_resume(con, job_id, r["resume_url"], "")
+    db.write_seen()
+    return n
+
+
+def add_manual(company: str, title: str, url: str = "", location: str = "", comp: str = "",
+               description: str = "", remote: str = "") -> int:
+    base = url or f"{company}|{title}|{location}"
+    key = "manual-" + hashlib.sha1(base.lower().encode()).hexdigest()[:12]
+    with db.connect() as con:
+        job_id, _ = upsert({"key": key, "source": "manual", "company": company, "title": title, "url": url,
+                            "location": location, "comp": comp, "description": description, "remote": remote,
+                            "decision": "", "status": "shortlisted"}, con)
+    db.write_seen()
+    return job_id
