@@ -45,13 +45,16 @@ def scan_prompt(cfg: dict[str, Any], dry_run: bool = False) -> str:
 def build_request(job: dict[str, Any], instructions: str) -> Path:
     """Write a résumé build request for one job; the skill picks it up with --build <file>."""
     # Only HTML versions can be a starting point; a PDF or Word file the user added can't.
-    prev = [r["html_path"] for r in db.resumes(job["id"]) if (r.get("html_path") or "").lower().endswith((".html", ".htm"))]
+    versions = db.resumes(job["id"])
+    prev = [r["html_path"] for r in versions if (r.get("html_path") or "").lower().endswith((".html", ".htm"))]
+    docs = [r["drive_url"] for r in versions if (r.get("drive_url") or "").startswith("https://docs.google.com/document/")]
     req = {
         "job": {k: job.get(k) for k in ("key", "source", "company", "title", "location", "remote", "comp", "url",
                                          "score", "description", "notes")},
         "fit": job.get("fit", {}),
         "instructions": instructions.strip(),
         "previous_resume_html": prev[0] if prev else "",
+        "previous_resume_doc": docs[0] if docs else "",
         "cover_letter": config.load()["letters"]["auto"] and not job["application"].get("letter_ai"),
         "requested_at": db.now(),
     }

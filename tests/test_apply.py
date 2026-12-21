@@ -122,3 +122,10 @@ def test_resume_added_with_an_earlier_application_is_recorded_as_sent():
     a = db.job(job_id)["application"]
     assert (a["sent_version"], a["sent_on"], db.sent_summary(a)) == (1, "2026-12-01", "résumé v1")
     assert any(e["text"] == "Applied with résumé v1" for e in db.events(job_id))
+
+
+def test_a_download_from_google_docs_becomes_the_preview(job):
+    assert not apply.docs_preview(job, 1).exists()
+    apply.prepare(job, 1)
+    preview = apply.docs_preview(job, 1)
+    assert preview.read_bytes() == b"%PDF-one" and preview.is_relative_to(paths.RESUMES)

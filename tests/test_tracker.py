@@ -93,6 +93,7 @@ def test_attach_works_on_a_job_found_by_a_run():
     # A rebuild still starts from the last HTML version, not the Word file.
     req = json.loads(runner.build_request(job, "").read_text(encoding="utf-8"))
     assert req["previous_resume_html"] == "resumes/acme/v1.html"
+    assert req["previous_resume_doc"] == JOB["resume"]["drive_url"]
 
 
 @pytest.mark.parametrize("name", ["run.exe", "x.pdf.cmd", "noextension"])

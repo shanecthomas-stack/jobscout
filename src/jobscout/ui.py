@@ -190,6 +190,8 @@ def open_job(job_id: int, on_change: Callable[[], None] | None = None) -> None:
     if not job:
         return
     changed = {"v": False}
+    versions = db.resumes(job_id)
+    sel: dict[str, Any] = {"v": versions[0] if versions else None}      # the version the Résumé tab shows
 
     def mark() -> None:
         changed["v"] = True
@@ -226,18 +228,16 @@ def open_job(job_id: int, on_change: Callable[[], None] | None = None) -> None:
                 dlg.close()
                 open_job(job_id, on_change)
 
+            def show_resume() -> None:
+                tabs.set_value(t_res)
+                resume_tab.refresh()
+
             with ui.row().classes("gap-2"):
                 ui.button("Apply", icon="send", on_click=lambda: apply_dialog(job_id, reopen)).classes("grad-btn")
                 if job.get("url"):
                     ui.button("Open posting", icon="open_in_new",
                               on_click=lambda: safe.open_link(job["url"])).props("flat").classes("ghost-btn")
-                if job.get("resume_url"):
-                    ui.button("Open résumé", icon="description",
-                              on_click=lambda: safe.open_link(job["resume_url"])).props("flat").classes("ghost-btn")
-                ui.button("Build résumé" if not job.get("resume_count") else "Rebuild résumé", icon="auto_awesome",
-                          on_click=lambda: build_dialog(job)).props("flat").classes("ghost-btn")
-                ui.button("Add my own résumé", icon="attach_file", on_click=lambda: attach_dialog(job, reopen)) \
-                    .props("flat").classes("ghost-btn")
+                resume_menu(job, sel, reopen, show_resume)
 
             with ui.tabs().classes("w-full").props("align=left inline-label no-caps active-color=white indicator-color=primary") as tabs:
                 t_over = ui.tab("Overview", icon="insights")
@@ -248,7 +248,10 @@ def open_job(job_id: int, on_change: Callable[[], None] | None = None) -> None:
                 with ui.tab_panel(t_over).classes("q-pa-none"):
                     overview(job)
                 with ui.tab_panel(t_res).classes("q-pa-none"):
-                    resume_panel(job)
+                    @ui.refreshable
+                    def resume_tab() -> None:
+                        resume_panel(job, sel)
+                    resume_tab()
                 with ui.tab_panel(t_notes).classes("q-pa-none"):
                     notes_panel(job, mark)
                 with ui.tab_panel(t_time).classes("q-pa-none"):
@@ -316,15 +319,71 @@ def overview(job: dict[str, Any]) -> None:
             ui.label(f"Key: {job['key']}")
 
 
-def resume_panel(job: dict[str, Any]) -> None:
+def resume_menu(job: dict[str, Any], sel: dict[str, Any], reopen: Callable[[], None], show: Callable[[], None]) -> None:
+    """One button for everything to do with this job's résumé. Acts on the version the Résumé tab shows."""
+    busy = {"on": False}
+
+    async def update() -> None:
+        v = sel["v"]
+        if busy["on"]:
+            return
+        busy["on"] = True
+        note = ui.notification(f"Getting v{v['version']} from Google Docs… about 20 seconds.", spinner=True, timeout=None)
+        try:
+            await background.io_bound(apply.prepare, job["id"], v["version"])
+            note.dismiss()
+            ui.notify("Updated from Google Docs. The preview and the Apply file now match the Doc.", type="positive")
+            show()
+        except apply.ApplyError as e:
+            note.dismiss()
+            ui.notify(str(e), type="warning", multi_line=True)
+        finally:
+            busy["on"] = False
+
+    def item(icon: str, label: str, caption: str, action: Callable[[], Any]) -> None:
+        with ui.item(on_click=action).props("clickable").style("min-width:320px"):
+            with ui.item_section().props("avatar"):
+                ui.icon(icon, size="20px")
+            with ui.item_section():
+                ui.item_label(label)
+                ui.item_label(caption).props("caption").classes("muted")
+
+    @ui.refreshable
+    def entries() -> None:
+        with ui.list().classes("q-py-xs"):
+            v = sel["v"]
+            if v:
+                n = f"v{v['version']}"
+                link = v.get("drive_url") or ""
+                docs = link.startswith("https://docs.google.com/document/")
+                file = resume_file(v.get("html_path") or "")
+                if link:
+                    item("open_in_new", "Open in Google Docs" if docs else "Open link",
+                         f"{n}, to read or edit it" if docs else n, lambda: safe.open_link(link))
+                elif file:
+                    item("description", "Open file", f"{n}, in its own program", lambda: open_path(file))
+                if docs:
+                    item("sync", "Update from Google Docs", f"{n}: get your edits for the preview and Apply", update)
+                ui.separator()
+            item("auto_awesome", "Rebuild with Claude" if v else "Build with Claude",
+                 "A new version, starting from your Google Doc" if v else "Tailored to this job from your master history",
+                 lambda: build_dialog(job))
+            item("attach_file", "Add my own résumé", "A file or link you already have", lambda: attach_dialog(job, reopen))
+
+    with ui.button("Résumé", icon="description").props("flat icon-right=expand_more").classes("ghost-btn"):
+        with ui.menu().props("auto-close anchor='bottom left' self='top left'").classes("glass") as menu:
+            entries()
+        menu.on("before-show", entries.refresh)     # follow the version picked in the Résumé tab
+
+
+def resume_panel(job: dict[str, Any], sel: dict[str, Any]) -> None:
     versions = db.resumes(job["id"])
     if not versions:
         with ui.column().classes("w-full items-center q-pa-xl gap-2"):
             ui.icon("description", size="48px").classes("muted")
             ui.label("No résumé for this job yet.").classes("text-lg")
-            ui.label("Build one with Claude from your master history, or add one you already have.").classes("muted")
+            ui.label("Use the Résumé button to build one with Claude or add one you already have.").classes("muted")
         return
-    sel = {"v": versions[0]}
 
     @ui.refreshable
     def pane() -> None:
@@ -334,30 +393,36 @@ def resume_panel(job: dict[str, Any]) -> None:
             ui.label(fmt_date(v["created_at"])).classes("muted text-sm")
             if v.get("instructions"):
                 ui.html(f'<span class="chip acc">“{E(v["instructions"][:80])}”</span>')
-            ui.space()
-            if v.get("drive_url"):
-                ui.button("Google Docs" if "docs.google.com" in v["drive_url"] else "Open link", icon="open_in_new",
-                          on_click=lambda: safe.open_link(v["drive_url"])).props("flat dense").classes("ghost-btn")
         file = resume_file(v.get("html_path") or "")
-        kind = file.suffix.lower() if file else ""
-        if file:
-            ui.button("Open file", icon="description", on_click=lambda: open_path(file)).props("flat dense").classes("ghost-btn")
         src = resume_src(v.get("html_path") or "")
+        from_docs = apply.docs_preview(job["id"], v["version"])
+        if from_docs.is_file():
+            file = from_docs
+            src = resume_src(str(from_docs)) + f"?t={int(from_docs.stat().st_mtime)}"
+            when = datetime.fromtimestamp(from_docs.stat().st_mtime).isoformat(timespec="minutes")
+            ui.label(f"From Google Docs, {fmt_date(when)}. Use Résumé › Update from Google Docs after editing the Doc.") \
+                .classes("muted text-sm")
+        elif (v.get("drive_url") or "").startswith("https://docs.google.com/document/") and file:
+            ui.label("This is the version Claude wrote. To see edits you made in Google Docs, use Résumé › Update from "
+                     "Google Docs.").classes("muted text-sm")
+        kind = file.suffix.lower() if file else ""
         if kind == ".pdf":      # the browser's own PDF viewer doesn't work inside a sandboxed frame
             ui.html(f'<iframe class="preview-frame q-mt-sm" src="{E(src)}"></iframe>').classes("w-full")
         elif kind in (".html", ".htm", ".txt"):
             ui.html(f'<iframe sandbox class="preview-frame q-mt-sm" src="{E(src)}"></iframe>').classes("w-full")
         else:
             with ui.card().classes("glass w-full q-pa-lg q-mt-sm items-center"):
-                ui.label(f"No preview for {kind[1:].upper()} files. Use Open file to see it." if file
+                ui.label(f"No preview for {kind[1:].upper()} files. Use Résumé › Open file to see it." if file
                          else "No local preview for this version.").classes("muted")
                 if v.get("drive_url"):
                     ui.button("Open link", on_click=lambda: safe.open_link(v["drive_url"])) \
                         .classes("grad-btn")
 
+    if not sel["v"] or sel["v"]["version"] not in {x["version"] for x in versions}:
+        sel["v"] = versions[0]
     if len(versions) > 1:
         ui.select({v["version"]: f"v{v['version']} · {fmt_date(v['created_at'])}" for v in versions},
-                  value=versions[0]["version"], label="Version",
+                  value=sel["v"]["version"], label="Version",
                   on_change=lambda e: (sel.update(v=next(x for x in versions if x["version"] == e.value)), pane.refresh())) \
             .props("outlined dense").classes("w-60 q-mb-sm")
     pane()

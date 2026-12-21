@@ -85,9 +85,18 @@ def prepare(job_id: int, version: int) -> Path:
             raise ApplyError("Only Google Docs links can be downloaded. Save the file yourself, then use Add my own "
                              "résumé.") from None
         content, ext = fetch_pdf(doc), ".pdf"
+        docs_preview(job_id, version, create=True).write_bytes(content)
     else:
         raise ApplyError("This version isn't in Google Docs, so there's no PDF to get. Rebuild it, or add your own file.")
     return _store(job_id, version, content, ext)
+
+
+def docs_preview(job_id: int, version: int, create: bool = False) -> Path:
+    """The last PDF downloaded from a version's Google Doc. Shown as its preview, since it has the user's own edits."""
+    folder = paths.RESUMES / "_from-google-docs"
+    if create:
+        folder.mkdir(parents=True, exist_ok=True)
+    return folder / f"job-{job_id}-v{version}.pdf"
 
 
 def _store(job_id: int, version: int, content: bytes, ext: str) -> Path:
