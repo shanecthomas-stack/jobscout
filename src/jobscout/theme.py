@@ -92,6 +92,11 @@ body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-even
 .section-h { font-size: 12px; text-transform: uppercase; letter-spacing: .09em; color: var(--muted); font-weight: 700; margin: 4px 0 6px; }
 .bul li { margin: 4px 0 6px 0; line-height: 1.45; }
 .preview-frame { width: 100%; height: calc(100vh - 290px); border: 0; border-radius: 12px; background: white; }
+.diff { max-height: 320px; overflow: auto; font-family: "Cascadia Code", Consolas, monospace; font-size: 12px; line-height: 1.5;
+  background: rgba(5,8,14,.6); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.dl { white-space: pre-wrap; overflow-wrap: anywhere; }
+.dl.del { background: rgba(248,113,113,.14); }
+.dl.add { background: rgba(52,211,153,.14); }
 .timeline-dot { width: 10px; height: 10px; border-radius: 50%; margin-top: 6px; flex: none; }
 
 /* run console */

@@ -101,9 +101,11 @@ def checks() -> list[dict[str, Any]]:
     req = paths.REQUIREMENTS.read_text(encoding="utf-8") if paths.REQUIREMENTS.exists() else ""
     todo = todo_count(req)
     out.append({"name": "Requirements filled in", "ok": bool(req) and todo == 0,
-                "detail": "Ready" if req and not todo else f"{todo} TODO field(s) left in Settings › Requirements"})
+                "detail": "Ready" if req and not todo else f"{todo} TODO field(s) left in Settings › Requirements",
+                "fix": "import" if todo else None})
     prof = paths.PROFILE.read_text(encoding="utf-8") if paths.PROFILE.exists() else ""
     ptodo = todo_count(prof)
     out.append({"name": "Profile filled in", "ok": bool(prof) and ptodo == 0,
-                "detail": "Ready" if prof and not ptodo else f"{ptodo} TODO field(s) left in Settings › Profile"})
+                "detail": "Ready" if prof and not ptodo else f"{ptodo} TODO field(s) left in Settings › Profile",
+                "fix": "import" if ptodo and not todo else None})
     return out

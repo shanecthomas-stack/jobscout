@@ -9,6 +9,7 @@ build/
 # personal data never lives in the repo
 profile.md
 requirements.md
+work-history.md
 !templates/*.md
 state.json
 tracker.csv

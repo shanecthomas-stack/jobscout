@@ -7,7 +7,7 @@ It stays on this computer. Fill in every line that says TODO.
 Job Scout writes résumés only from this document, never from memory. The more detail it has (projects, scope,
 numbers, what you personally did vs. what the team did), the better the résumés.
 
-- Source: TODO (a Google Doc link or ID, or a full path to a local .md / .txt / .docx file)
+- Source: TODO (import one in Settings, or give a Google Doc link or the full path of a .md, .txt or .pdf file)
 - How it's organized: (optional, e.g. "one section per job; a 'Metrics' list near the top")
 - Which numbers may be used: (optional, e.g. "only metrics tagged [verified]")
 

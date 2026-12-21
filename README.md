@@ -50,10 +50,10 @@ You can delete the ZIP and the extracted folder afterwards.
 
 Open **JobScout** from your desktop. The **Setup check** walks you through it:
 
-1. **Requirements:** the jobs you want and your deal-breakers, plus the contact header for your résumés.
-2. **Profile:** where your **master work history** lives (a Google Doc or a file on your PC) and the rules every résumé
-   follows. The more detail in your history (projects, numbers, what *you* did), the better the résumés. Tip: ask
-   Claude to help you write it from your old résumés and LinkedIn profile.
+1. Click **Import work history** and give it a Google Docs link or a PDF, text or Markdown file. Claude drafts your
+   profile, target roles and résumé header from it. You review every change before it's saved. The more detail in your
+   history (projects, numbers, what *you* did), the better the résumés.
+2. Answer the few questions a document can't: where you can work, your lowest pay, and which job types you want.
 3. Click **Runs → Dry run** to try a search that writes nothing. Then **Find jobs now**.
 
 ## Everyday use
@@ -67,6 +67,8 @@ Open **JobScout** from your desktop. The **Setup check** walks you through it:
 | Track a job you found yourself | **Add job** (top right), paste the description, build a résumé |
 | Track a job you already applied for | **Add job**, turn on **I already applied**, set the date, and add the résumé you used |
 | Use a résumé you already have | Job panel → **Add my own résumé**, then a link or a file |
+| Change your settings by hand | **Settings → Requirements**, **Profile** or **Work history** (plain Markdown) |
+| Update your work history | Edit it in **Settings → Work history**, or **Import work history** again |
 | Search automatically | **Settings → Schedule** |
 
 ## Updating

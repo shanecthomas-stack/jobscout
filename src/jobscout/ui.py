@@ -1,6 +1,7 @@
 """The JobScout app window."""
 from __future__ import annotations
 
+import difflib
 import html
 import os
 import subprocess
@@ -11,7 +12,7 @@ from urllib.parse import quote
 
 from nicegui import app, ui
 
-from . import config, db, ingest, paths, runner, safe, system, theme
+from . import config, db, importer, ingest, paths, runner, safe, system, theme
 
 E = html.escape
 NAV = [("dashboard", "space_dashboard", "Dashboard", "/"), ("board", "view_kanban", "Pipeline", "/board"),
@@ -764,12 +765,16 @@ def runs_page() -> None:
 
 
 @ui.page("/settings")
-def settings_page() -> None:
+def settings_page(saved: str = "") -> None:
     frame("settings", "Settings", "What to look for, where to look, and when.")
+    if saved.isdigit():
+        ui.notify("Saved. You're ready to search." if saved == "0" else
+                  f"Saved. {saved} field(s) marked TODO still need filling in.", type="positive" if saved == "0" else "warning")
     cfg = config.load()
     with ui.tabs().props("align=left no-caps inline-label indicator-color=primary").classes("w-full") as tabs:
         t_req = ui.tab("Requirements", icon="checklist")
         t_prof = ui.tab("Profile", icon="badge")
+        t_hist = ui.tab("Work history", icon="history_edu")
         t_search = ui.tab("Search", icon="travel_explore")
         t_sched = ui.tab("Schedule", icon="schedule")
         t_setup = ui.tab("Setup check", icon="health_and_safety")
@@ -780,7 +785,9 @@ def settings_page() -> None:
                 (t_req, paths.REQUIREMENTS, "Target roles, deal-breakers, sources and your résumé header. Claude reads this "
                                             "file fresh on every run."),
                 (t_prof, paths.PROFILE, "Where your master work history lives and the private rules every résumé must "
-                                        "follow. This stays on this computer.")):
+                                        "follow. This stays on this computer."),
+                (t_hist, paths.HISTORY, "JobScout's own copy of your work history. Every résumé is written only from this, so "
+                                        "the more detail the better.")):
             with ui.tab_panel(tab).classes("q-pa-none"):
                 md_editor(path, help_text)
         with ui.tab_panel(t_search).classes("q-pa-none"):
@@ -797,6 +804,9 @@ def md_editor(path: Path, help_text: str) -> None:
     with ui.card().classes("glass w-full q-pa-lg"):
         with ui.row().classes("w-full items-center"):
             ui.label(help_text).classes("muted col")
+            import_button()
+            if path == paths.HISTORY and not path.exists():
+                return
             ui.button("Open in Notepad", icon="open_in_new", on_click=lambda: open_path(path)).props("flat dense") \
                 .classes("ghost-btn")
         text = path.read_text(encoding="utf-8") if path.exists() else ""
@@ -815,6 +825,220 @@ def md_editor(path: Path, help_text: str) -> None:
             ui.notify(f"Saved {path.name}", type="positive")
         with ui.row().classes("w-full justify-end q-mt-sm"):
             ui.button("Save", icon="save", on_click=save).classes("grad-btn")
+
+
+def import_button(main: bool = False) -> None:
+    ui.button("Import work history", icon="upload_file", on_click=lambda: ui.navigate.to("/import")) \
+        .props("" if main else "flat dense").classes("grad-btn" if main else "ghost-btn")
+
+
+# ───────────────────────────── work history import ─────────────────────────────
+
+@ui.page("/import")
+def import_page() -> None:
+    frame("settings", "Import work history", "Fill in your settings from a document you already have. You review every "
+                                             "change before it's saved.")
+
+    def running() -> bool:
+        run = runner.current()
+        return bool(run and run.active and run.kind == "import")
+
+    @ui.refreshable
+    def body() -> None:
+        with ui.column().classes("w-full gap-4").style("max-width:1200px"):
+            if running():
+                import_progress()
+            elif importer.pending():
+                import_review(body.refresh)
+            else:
+                import_source(body.refresh)
+    body()
+    state = {"running": running()}
+
+    def tick() -> None:
+        if running() != state["running"]:
+            state["running"] = not state["running"]
+            body.refresh()
+            run_badge.refresh()
+    ui.timer(1.0, tick)
+
+
+def import_progress() -> None:
+    with ui.card().classes("glass w-full q-pa-lg gap-3"):
+        with ui.row().classes("items-center gap-3"):
+            ui.spinner(size="28px")
+            ui.label("Claude is reading your work history…").classes("h-title text-lg")
+        ui.label("This usually takes a minute or two. You can leave this page and come back.").classes("muted")
+        with ui.row().classes("gap-2"):
+            ui.button("Watch live", icon="bolt", on_click=lambda: ui.navigate.to("/runs")).props("flat").classes("ghost-btn")
+            ui.button("Stop", icon="stop", on_click=runner.cancel).props("flat").classes("ghost-btn")
+
+
+def import_source(refresh: Callable[[], None]) -> None:
+    run = runner.current()
+    if run and run.kind == "import" and run.status == "failed":
+        errors = [text for kind, text in run.lines if kind == "error"]
+        with ui.card().classes("glass w-full q-pa-md"), ui.row().classes("items-center no-wrap gap-3"):
+            ui.icon("error", color="negative", size="22px")
+            ui.label(errors[-1] if errors else "The import didn't finish. See the Runs page for details.")
+
+    def go(prepare: Callable[[], str]) -> None:
+        now = runner.current()
+        if now and now.active:
+            ui.notify("A run is already in progress. Try again when it finishes.", type="warning")
+            return
+        try:
+            prompt = prepare()
+        except importer.ImportFailed as e:
+            ui.notify(str(e), type="warning", multi_line=True)
+            return
+        runner.start("import", prompt)
+        refresh()
+
+    with ui.card().classes("glass w-full q-pa-lg gap-3"):
+        ui.label("Where is your work history?").classes("h-title text-lg")
+        ui.label("Use your most detailed document: a long, messy list of projects and results is better than a polished "
+                 "one-page résumé. JobScout keeps its own copy.").classes("muted")
+        with ui.row().classes("w-full items-center no-wrap gap-3 q-mt-sm"):
+            link = ui.input("Google Docs link").props("outlined dense").classes("col")
+            ui.button("Import", icon="auto_awesome", on_click=lambda: go(lambda: importer.prepare_doc(link.value or ""))) \
+                .classes("grad-btn")
+        ui.label("or").classes("muted self-center")
+        ui.upload(label="Choose a file (PDF, text or Markdown)", auto_upload=True, max_files=1, max_file_size=15_000_000,
+                  on_upload=lambda e: go(lambda: importer.prepare_file(e.name, e.content.read())),
+                  on_rejected=lambda: ui.notify("Use one PDF, text or Markdown file under 15 MB.", type="warning")) \
+            .props(f'flat bordered accept="{",".join(importer.FILE_TYPES)}"').classes("w-full")
+        ui.label("Have a Word file? Open it in Google Docs and use its link.").classes("muted text-xs")
+    last = importer.last_backup()
+    if last:
+        with ui.card().classes("glass w-full q-pa-md"), ui.row().classes("w-full items-center"):
+            ui.label(f"Your settings from before {last:%b %d, %I:%M %p} are saved.").classes("muted col")
+
+            def restore() -> None:
+                importer.restore_previous()
+                ui.notify("Previous settings restored. Restore again to undo that.", type="positive")
+                refresh()
+            ui.button("Restore previous", icon="history", on_click=restore).props("flat").classes("ghost-btn")
+
+
+def diff_html(before: str, after: str) -> tuple[str, str]:
+    """Both versions as HTML, with removed lines marked on the left and new lines on the right."""
+    a, b = before.strip().splitlines(), after.strip().splitlines()
+    left, right = [], []
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        cls = ("", "") if op == "equal" else (" del", " add")
+        left += [f'<div class="dl{cls[0]}">{E(x) or "&nbsp;"}</div>' for x in a[i1:i2]]
+        right += [f'<div class="dl{cls[1]}">{E(x) or "&nbsp;"}</div>' for x in b[j1:j2]]
+    return "".join(left) or '<span class="muted">Nothing yet</span>', "".join(right)
+
+
+def import_review(refresh: Callable[[], None]) -> None:
+    draft = importer.load_draft()
+    found = importer.changes(draft)
+    with ui.card().classes("glass w-full q-pa-lg gap-2"):
+        ui.label("Review before saving" if found else "Nothing new to import").classes("h-title text-lg")
+        ui.label("Nothing has been saved yet. Tick what you want to keep: sections you've already filled in start "
+                 "unticked. You can edit everything in Settings afterwards." if found else
+                 "Your settings already match this document.").classes("muted")
+        for w in importer.warnings(draft):
+            with ui.row().classes("items-start no-wrap gap-2"):
+                ui.icon("lightbulb", color="warning", size="18px").classes("q-mt-xs")
+                ui.label(w).classes("text-sm")
+
+    boxes: list[tuple[importer.Change, ui.checkbox]] = []
+    for c in found:
+        with ui.card().classes("glass w-full q-pa-md gap-2"):
+            with ui.row().classes("w-full items-center"):
+                boxes.append((c, ui.checkbox(c.title, value=c.selected).classes("text-weight-bold")))
+                ui.space()
+                ui.label("New" if c.selected else "Replaces what you have").classes("chip ok" if c.selected else "chip warn")
+            if c.note:
+                ui.label(c.note).classes("muted text-sm")
+            left, right = diff_html(c.before, c.after)
+            with ui.row().classes("w-full no-wrap gap-3 items-stretch"):
+                for title, content in (("Now", left), ("After import", right)):
+                    with ui.column().classes("col gap-1").style("min-width:0"):
+                        ui.label(title).classes("section-h")
+                        ui.html(f'<div class="diff">{content}</div>').classes("w-full")
+
+    answers: dict[str, Callable[[], str]] = {}
+    missing = importer.questions([c for c in found if c.selected])
+    if missing:
+        with ui.card().classes("glass w-full q-pa-lg gap-3"):
+            ui.label("A few things only you know").classes("h-title text-lg")
+            ui.label("JobScout needs these before it can search.").classes("muted")
+            import_questions(missing, answers)
+
+    def save() -> None:
+        picked = [c for c, box in boxes if box.value]
+        given = {k: get() for k, get in answers.items()}
+        if not picked and not any(given.values()):
+            ui.notify("Tick at least one section to save, or choose Discard.", type="warning")
+            return
+        try:
+            importer.apply(picked, given)
+        except importer.ImportFailed as e:
+            ui.notify(str(e), type="warning", multi_line=True)
+            return
+        left = system.todo_count(paths.REQUIREMENTS.read_text(encoding="utf-8")) + \
+            system.todo_count(paths.PROFILE.read_text(encoding="utf-8"))
+        ui.navigate.to("/settings?saved=" + str(left))
+
+    def cancel() -> None:
+        importer.discard()
+        ui.notify("Import discarded. Nothing was changed.")
+        refresh()
+    with ui.row().classes("w-full justify-end gap-2"):
+        ui.button("Discard", on_click=cancel).props("flat").classes("ghost-btn")
+        if found or missing:
+            ui.button("Save to my settings", icon="save", on_click=save).classes("grad-btn")
+
+
+def import_questions(missing: list[str], answers: dict[str, Callable[[], str]]) -> None:
+    """Inputs for required requirements the document can't answer. Fills `answers` with label -> value getters."""
+    left = list(missing)
+
+    def take(start: str) -> str | None:
+        label = next((x for x in left if x.lower().startswith(start)), None)
+        if label:
+            left.remove(label)
+        return label
+
+    where, salary, hourly, types = take("location / remote"), take("minimum base"), take("minimum hourly"), take("employment")
+    kinds = None
+    if where:
+        with ui.row().classes("w-full items-center no-wrap gap-3"):
+            place = ui.select(["Remote", "Hybrid", "On-site"], multiple=True, label="Where can you work?") \
+                .props("outlined dense use-chips").classes("w-72")
+            area = ui.input("Which area?", placeholder="e.g. anywhere in the US, or within 30 miles of Denver") \
+                .props("outlined dense").classes("col")
+
+        def where_value() -> str:
+            spots = " or ".join(place.value or [])
+            return f"{spots} ({area.value.strip()})" if spots and (area.value or "").strip() else spots
+        answers[where] = where_value
+    if types:
+        kinds = ui.select(["Full-time", "Part-time", "Contract", "Contract-to-hire"], multiple=True,
+                          label="Which job types?").props("outlined dense use-chips").classes("w-72")
+        answers[types] = lambda: ", ".join(kinds.value or [])
+    with ui.row().classes("w-full no-wrap gap-3"):
+        contract_only = lambda: bool(kinds and kinds.value) and all(k == "Contract" for k in kinds.value)  # noqa: E731
+        contract = lambda: kinds is None or any(k.startswith("Contract") for k in kinds.value or [])        # noqa: E731
+        if salary:
+            s_in = ui.input("Lowest yearly salary you'd accept", placeholder="e.g. $90K").props("outlined dense").classes("w-72")
+            answers[salary] = lambda: s_in.value or ("n/a (contract work only)" if contract_only() else "")
+            if kinds:
+                s_in.bind_visibility_from(kinds, "value", backward=lambda _: not contract_only())
+        if hourly:
+            h_in = ui.input("Lowest hourly rate for contract work", placeholder="e.g. $50").props("outlined dense") \
+                .classes("w-72")
+            answers[hourly] = lambda: (h_in.value or "") if contract() else \
+                ("n/a (not looking for contract work)" if kinds and kinds.value else "")
+            if kinds:
+                h_in.bind_visibility_from(kinds, "value", backward=lambda _: contract())
+    for label in left:
+        field = ui.input(label).props("outlined dense").classes("w-full")
+        answers[label] = lambda field=field: field.value or ""
 
 
 def search_settings(cfg: dict[str, Any]) -> None:
@@ -898,6 +1122,8 @@ def setup_check() -> None:
                 with ui.column().classes("gap-0 col"):
                     ui.label(c["name"]).classes("text-weight-medium")
                     ui.label(c["detail"]).classes("muted text-sm")
+                if c.get("fix") == "import":
+                    import_button(main=True)
                 if c.get("fix") == "skill":
                     ui.button("Install skill", on_click=lambda: (system.install_skill(), setup_check.refresh(),
                                                                  ui.notify("Skill installed", type="positive"))) \

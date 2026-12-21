@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import config, db, ingest, paths
+from . import config, db, importer, ingest, paths
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
@@ -150,6 +150,9 @@ def _execute(run: Run) -> None:
         db.finish_run(run.run_id, "failed", None, "Claude Code not found")
         return
     ingest.import_inbox()                       # make sure seen.txt is current before the skill reads it
+    if run.kind == "import":
+        cfg = cfg | {"allowed_tools": importer.allowed_tools()}
+        shutil.rmtree(paths.WORK, ignore_errors=True)       # never pick up a draft left by an earlier run
     cmd = build_command(claude, run.prompt, cfg)
     run.status = "running"
     run.lines.append(("info", f"Running: {run.prompt}"))
@@ -165,6 +168,12 @@ def _execute(run: Run) -> None:
             code = run.proc.wait()
     except OSError as e:
         run.lines.append(("error", f"Could not start Claude Code: {e}"))
+    if run.kind == "import" and code == 0 and run.status != "cancelled":
+        try:
+            importer.collect(log_path)
+        except importer.ImportFailed as e:
+            code = 1
+            run.lines.append(("error", str(e)))
     shutil.rmtree(paths.WORK, ignore_errors=True)   # scratch files (may hold a copy of the master history)
     stats = ingest.import_inbox()
     if stats["files"]:

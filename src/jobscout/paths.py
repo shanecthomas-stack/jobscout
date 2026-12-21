@@ -7,6 +7,7 @@ updated or reinstalled without touching it:
                                    Claude Code protects that folder, so background runs could not write there.
         requirements.md            what jobs to look for (user edits)
         profile.md                 master history source + private résumé rules (user edits)
+        work-history.md            JobScout's own copy of the master work history (import or user edits)
         settings.json              app settings (schedule, run options)
         state.json                 skill state (Drive folder id, last run)
         jobscout.db                the tracker database (SQLite)
@@ -14,6 +15,7 @@ updated or reinstalled without touching it:
         inbox/                     results the skill writes, imported by the app
         requests/                  one-off résumé build requests from the app to the skill
         resumes/                   local HTML copy of every résumé version (for previews)
+        imports/                   work-history imports waiting for review, and backups
         runs/                      log of every run
 """
 from __future__ import annotations
@@ -35,19 +37,21 @@ DB = DATA / "jobscout.db"
 SETTINGS = DATA / "settings.json"
 REQUIREMENTS = DATA / "requirements.md"
 PROFILE = DATA / "profile.md"
+HISTORY = DATA / "work-history.md"
 STATE = DATA / "state.json"
 SEEN = DATA / "seen.txt"
 INBOX = DATA / "inbox"
 REQUESTS = DATA / "requests"
 RESUMES = DATA / "resumes"
 RUNS = DATA / "runs"
+IMPORTS = DATA / "imports"
 WORK = DATA / "work"                                   # run scratch space, emptied after every run
 LEGACY_TRACKER = DATA / "tracker.csv"
 
 
 def ensure() -> None:
     migrate_old_home()
-    for d in (DATA, INBOX, INBOX / "processed", REQUESTS, RESUMES, RUNS):
+    for d in (DATA, INBOX, INBOX / "processed", REQUESTS, RESUMES, RUNS, IMPORTS):
         d.mkdir(parents=True, exist_ok=True)
     for name, dest in (("requirements.md", REQUIREMENTS), ("profile.md", PROFILE)):
         if not dest.exists() and (TEMPLATES / name).exists():
