@@ -88,6 +88,7 @@ def chips(job: dict[str, Any]) -> str:
 # ───────────────────────────── page frame ─────────────────────────────
 
 def frame(active: str, title: str, subtitle: str = "") -> ui.column:
+    safe.catch_links()
     theme.apply()
     with ui.left_drawer(value=True, fixed=True).props("width=232 bordered=false").classes("rail q-pa-none"):
         with ui.row().classes("items-center gap-3 q-px-md q-pt-lg q-pb-md no-wrap"):

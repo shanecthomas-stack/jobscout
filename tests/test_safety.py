@@ -1,3 +1,5 @@
+import os
+import sys
 """Job postings are untrusted: these tests pin down what they, and a background run, can't do."""
 import json
 
@@ -69,3 +71,22 @@ def test_app_listens_on_this_pc_only(monkeypatch, browser):
     monkeypatch.setattr(ui.ui, "run", lambda **kw: seen.update(kw))
     ui.launch(browser=browser)
     assert seen["host"] == "127.0.0.1"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows registry")
+@pytest.mark.parametrize("command,expected", [
+    ('"{exe}" --single-argument %1', ["--single-argument", "https://x.com/a%20b?c=1&d=%22"]),
+    ('"{exe}" -osint -url "%1"', ["-osint", "-url", "https://x.com/a%20b?c=1&d=%22"]),
+    ('"C:\\gone\\browser.exe" %1', None),
+    ('"{exe}"', None),
+])
+def test_links_start_the_default_browser_directly(monkeypatch, command, expected):
+    import winreg
+    monkeypatch.setattr(winreg, "QueryValueEx", lambda k, n: ("SomeBrowser", 1))
+    monkeypatch.setattr(winreg, "QueryValue", lambda root, key: command.replace("{exe}", sys.executable))
+    got = safe.browser_command('https://x.com/a b?c=1&d="')
+    assert got == ([sys.executable, *expected] if expected else None)
+
+
+def test_links_in_postings_open_outside_the_app():
+    assert 'target="_blank"' in safe.clean_markdown("[x](https://example.com)")
