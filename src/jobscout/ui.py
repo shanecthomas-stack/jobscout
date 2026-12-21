@@ -331,12 +331,14 @@ def resume_menu(job: dict[str, Any], sel: dict[str, Any], reopen: Callable[[], N
         note = ui.notification(f"Getting v{v['version']} from Google Docs… about 20 seconds.", spinner=True, timeout=None)
         try:
             await background.io_bound(apply.prepare, job["id"], v["version"])
-            note.dismiss()
-            ui.notify("Updated from Google Docs. The preview and the Apply file now match the Doc.", type="positive")
-            show()
+            with button:    # the menu item that started this may be gone by now
+                note.dismiss()
+                ui.notify("Updated from Google Docs. The preview and the Apply file now match the Doc.", type="positive")
+                show()
         except apply.ApplyError as e:
-            note.dismiss()
-            ui.notify(str(e), type="warning", multi_line=True)
+            with button:
+                note.dismiss()
+                ui.notify(str(e), type="warning", multi_line=True)
         finally:
             busy["on"] = False
 
@@ -370,7 +372,7 @@ def resume_menu(job: dict[str, Any], sel: dict[str, Any], reopen: Callable[[], N
                  lambda: build_dialog(job))
             item("attach_file", "Add my own résumé", "A file or link you already have", lambda: attach_dialog(job, reopen))
 
-    with ui.button("Résumé", icon="description").props("flat icon-right=expand_more").classes("ghost-btn"):
+    with ui.button("Résumé", icon="description").props("flat icon-right=expand_more").classes("ghost-btn") as button:
         with ui.menu().props("auto-close anchor='bottom left' self='top left'").classes("glass") as menu:
             entries()
         menu.on("before-show", entries.refresh)     # follow the version picked in the Résumé tab
@@ -530,13 +532,15 @@ def apply_dialog(job_id: int, on_done: Callable[[], None]) -> None:
                 state["error"] = str(e)
             finally:
                 state["busy"] = False
-            resume_step.refresh()
-            combine_row.refresh()
+                with d:     # the button that started this was redrawn away while it ran
+                    resume_step.refresh()
+                    combine_row.refresh()
 
         async def show(p: Path) -> None:
             copied = await background.io_bound(apply.reveal, p)
-            ui.notify("Folder opened and file path copied. In the site's file picker, press Ctrl+V, then Enter." if copied
-                      else "Folder opened.", type="positive", multi_line=True)
+            with d:
+                ui.notify("Folder opened and file path copied. In the site's file picker, press Ctrl+V, then Enter." if copied
+                          else "Folder opened.", type="positive", multi_line=True)
 
         @ui.refreshable
         def resume_step() -> None:
