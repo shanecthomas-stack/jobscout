@@ -111,6 +111,32 @@ def _consume(run: Run, line: str, log) -> None:
         run.lines.append(("info", f"Claude Code started (model {ev.get('model', '?')})"))
 
 
+# Denied even if the user's own Claude Code settings allow them, unless listed in Settings › Advanced.
+SENDING_TOOLS = [
+    *(f"mcp__claude_ai_Gmail__{t}" for t in ("send_message", "reply", "forward")),
+    *(f"mcp__claude_ai_Upwork__upwork__{t}" for t in ("send_message", "manage_proposals", "confirm_preview",
+                                                      "respond_to_offer")),
+]
+
+
+def build_command(claude: str, prompt: str, cfg: dict[str, Any]) -> list[str]:
+    """The Claude Code command line for a background run."""
+    allowed = cfg["allowed_tools"]
+    # Built-in tools that aren't listed (Bash, PowerShell, ...) are removed from the run altogether.
+    builtin = {t.split("(")[0] for t in allowed if not t.startswith("mcp__")}
+    if "Edit" in builtin:
+        builtin.add("Write")            # Edit(...) rules also govern Write
+    denied = [t for t in SENDING_TOOLS if t not in allowed]
+    # An explicit permission mode: the user's own default (e.g. plan mode) must not leak into background runs.
+    cmd = [claude, "-p", prompt, "--output-format", "stream-json", "--verbose", "--permission-mode", "default",
+           "--tools", ",".join(sorted(builtin)), "--allowedTools", ",".join(allowed), "--add-dir", str(paths.DATA)]
+    if denied:
+        cmd += ["--disallowedTools", ",".join(denied)]
+    if cfg["app"].get("model"):
+        cmd += ["--model", cfg["app"]["model"]]
+    return cmd
+
+
 def _execute(run: Run) -> None:
     global _current
     cfg = config.load()
@@ -123,11 +149,7 @@ def _execute(run: Run) -> None:
         db.finish_run(run.run_id, "failed", None, "Claude Code not found")
         return
     ingest.import_inbox()                       # make sure seen.txt is current before the skill reads it
-    # An explicit permission mode: the user's own default (e.g. plan mode) must not leak into background runs.
-    cmd = [claude, "-p", run.prompt, "--output-format", "stream-json", "--verbose", "--permission-mode", "default",
-           "--allowedTools", ",".join(cfg["allowed_tools"]), "--add-dir", str(paths.DATA)]
-    if cfg["app"].get("model"):
-        cmd += ["--model", cfg["app"]["model"]]
+    cmd = build_command(claude, run.prompt, cfg)
     run.status = "running"
     run.lines.append(("info", f"Running: {run.prompt}"))
     code: int | None = None

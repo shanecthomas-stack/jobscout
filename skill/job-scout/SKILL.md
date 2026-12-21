@@ -34,8 +34,9 @@ Arguments: `$ARGUMENTS`
 
 ## Files
 
-Everything lives in the data home `~/JobScout/` (on Windows `%USERPROFILE%\JobScout\`), unless the
-environment variable `JOBSCOUT_HOME` points somewhere else:
+Everything lives in the data home. The app starts runs with the data home as the working directory, so if the
+working directory contains `requirements.md`, that is the data home: use only that folder, even if its files
+still need filling in. Otherwise use `~/JobScout/` (on Windows `%USERPROFILE%\JobScout\`):
 
 - `requirements.md`: targets, deal-breakers, sources, résumé header. **If a required line still says `TODO`, stop
   and tell the user which lines to fill in** (in the app: Settings › Requirements). Don't guess.
@@ -45,9 +46,12 @@ environment variable `JOBSCOUT_HOME` points somewhere else:
 - `inbox/`: write your results here (format below). The app imports and then moves them.
 - `resumes/<slug>/<YYYY-MM-DD>-v<N>.html`: the local copy of each résumé (the app shows it as a preview).
 - `requests/`: build requests from the app.
-- `work/`: put **every** scratch file here (extracts of the master history, helper scripts). The app deletes this
+- `work/`: put **every** scratch file here (e.g. extracts of the master history). The app deletes this
   folder after each run, so never write scratch files anywhere else and don't try to delete them yourself.
 - `resume-template.html` (next to this SKILL.md): the résumé layout. Keep its structure and styling.
+
+Background runs have no shell and can write only to `inbox/`, `resumes/`, `work/`, `seen.txt` and `state.json`. Use the
+file tools (Read, Grep, Write, Edit) for everything; don't write scripts.
 
 ## Settings
 
@@ -59,7 +63,7 @@ would have been done. `--build <file>`: build mode (see below).
 
 1. Read `requirements.md` and `profile.md` (stop on TODOs), `state.json` and `seen.txt`.
 2. Read the master work history named in `profile.md`. For a Google Doc use the Drive `read_file_content` tool; for a
-   local file, read it. If it is large, save it to a file in `work/` and extract with Python rather than reading it all
+   local file, read it. If a local file is large, use Grep and partial Reads rather than reading it all
    into context. Pull out: the headline facts, the usable metrics, each role's scope and outcomes, and the material for
    each employer listed in `profile.md`.
 3. **If the master history can't be read, stop before tailoring anything.** A résumé is never written from memory.
@@ -133,7 +137,7 @@ No notes, analysis or comments in the résumé itself: those go in the inbox fil
 - Drive folder: `driveFolderId` from `state.json`; if missing, create a folder named "Job Scout" with `create_file`
   and save its id.
 - Upload with `create_file`: title `Résumé – <Company> – <Title> – <YYYY-MM-DD>`, `contentMimeType: text/html`,
-  `parentId` the folder id, and the HTML as base64 content (if the tool accepts a file reference for content, point
+  `parentId` the folder id, and the HTML as `textContent` (if the tool accepts a file reference for content, point
   it at the saved file instead of pasting the HTML). Record the resulting Google Docs link.
 
 ## Inbox file
@@ -156,7 +160,8 @@ Write `inbox/<YYYYMMDD-HHMMSS>-<scan|build>.json`, UTF-8:
 }
 ```
 
-Omit `resume` for jobs without one. Write the file with Python (`json.dump(..., ensure_ascii=False)`) so it is valid.
+Omit `resume` for jobs without one. It must be valid JSON: escape quotes, backslashes and line breaks inside
+strings, and leave no trailing commas.
 
 ## Failure handling
 

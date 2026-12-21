@@ -4,6 +4,8 @@
 <p align="center"><b>Your AI job search cockpit.</b> Claude finds jobs that fit you, writes a tailored résumé for each
 strong match from your real work history, and JobScout keeps your whole search in one dark, tidy window.</p>
 
+![JobScout dashboard with top matches and the application funnel](docs/images/dashboard.png)
+
 ---
 
 ## What it does
@@ -14,6 +16,9 @@ strong match from your real work history, and JobScout keeps your whole search i
 - **Writes tailored résumés** into your Google Drive, only from your own work history. No invented numbers, ever.
 - **Tracks every application** on a drag-and-drop board: New → Shortlisted → Résumé ready → Applied → Screening →
   Interviewing → Offer.
+
+  ![Pipeline board with a column for each application stage](docs/images/pipeline.png)
+
 - **Keeps the prep in one place.** For each job: why it fits, gaps to address, talking points, red flags, your own
   notes, the next step and its date, a timeline, and a preview of every résumé version.
 - **Rebuilds a résumé on request.** Tell Claude "lead with the payments work, keep it to one page" and get a new version.
@@ -71,9 +76,13 @@ Download the new ZIP and run **`Install JobScout.cmd`** again. Your jobs, notes 
 - Everything JobScout tracks stays **on your PC** in `%USERPROFILE%\JobScout\` (a single SQLite file plus
   your settings). Nothing is uploaded except the résumés, which go to **your own** Google Drive.
 - Searches and résumé writing are done by Claude Code on your account, using the connectors you turned on.
-- Background runs can only use a short list of tools (read email, create Drive files, search Upwork, write local
-  files). They can't send email or messages. You can review the list in **Settings → Advanced**.
+- Background runs can only use a short list of tools: read email, read and create Drive files, search Upwork, search
+  and read web pages, read local files, and write to a few folders in JobScout's data home. By default they have no
+  shell and can't send email or messages. You can review the list in **Settings → Advanced**.
 - Job postings are treated as untrusted text: instructions hidden in a posting are ignored and flagged to you.
+  That is an instruction to the AI, not a guarantee. A run can read local files and open web pages, so check the run
+  log if something looks odd.
+- The app has no login, so it only accepts connections from your own PC.
 
 ## Uninstall
 

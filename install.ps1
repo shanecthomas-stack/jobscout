@@ -88,8 +88,8 @@ Push-Location $Target
 # Native tools write progress to stderr; Windows PowerShell 5.1 would treat that as a fatal error under 'Stop'.
 $ErrorActionPreference = 'Continue'
 try {
-    & $uv sync --frozen 2>&1 | Out-Host
-    if ($LASTEXITCODE -ne 0) { & $uv sync 2>&1 | Out-Host }
+    & $uv sync --frozen --no-dev 2>&1 | Out-Host
+    if ($LASTEXITCODE -ne 0) { & $uv sync --no-dev 2>&1 | Out-Host }
     if ($LASTEXITCODE -ne 0) { throw "Installing JobScout's libraries failed." }
     Ok "Libraries installed"
 

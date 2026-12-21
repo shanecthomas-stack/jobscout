@@ -10,7 +10,7 @@ from typing import Any, Callable
 
 from nicegui import app, ui
 
-from . import config, db, ingest, paths, runner, system, theme
+from . import config, db, ingest, paths, runner, safe, system, theme
 
 E = html.escape
 NAV = [("dashboard", "space_dashboard", "Dashboard", "/"), ("board", "view_kanban", "Pipeline", "/board"),
@@ -191,10 +191,10 @@ def open_job(job_id: int, on_change: Callable[[], None] | None = None) -> None:
             with ui.row().classes("gap-2"):
                 if job.get("url"):
                     ui.button("Open posting", icon="open_in_new",
-                              on_click=lambda: ui.navigate.to(job["url"], new_tab=True)).props("flat").classes("ghost-btn")
+                              on_click=lambda: safe.open_link(job["url"])).props("flat").classes("ghost-btn")
                 if job.get("resume_url"):
                     ui.button("Open résumé in Google Docs", icon="description",
-                              on_click=lambda: ui.navigate.to(job["resume_url"], new_tab=True)).props("flat").classes("ghost-btn")
+                              on_click=lambda: safe.open_link(job["resume_url"])).props("flat").classes("ghost-btn")
                 ui.button("Build résumé" if not job.get("resume_count") else "Rebuild résumé", icon="auto_awesome",
                           on_click=lambda: build_dialog(job)).classes("grad-btn")
 
@@ -246,7 +246,7 @@ def overview(job: dict[str, Any]) -> None:
             ui.label("No analysis yet. Build a résumé to have Claude score this job and fill this in.").classes("muted")
         if job.get("description"):
             with ui.expansion("Posting details", icon="article").classes("glass w-full"):
-                ui.markdown(job["description"]).classes("q-pa-sm")
+                safe.SafeMarkdown(job["description"]).classes("q-pa-sm")
         with ui.row().classes("muted text-xs gap-4"):
             ui.label(f"First seen {fmt_date(job.get('first_seen'))}")
             ui.label(f"Key: {job['key']}")
@@ -273,15 +273,15 @@ def resume_panel(job: dict[str, Any]) -> None:
             ui.space()
             if v.get("drive_url"):
                 ui.button("Google Docs", icon="open_in_new",
-                          on_click=lambda: ui.navigate.to(v["drive_url"], new_tab=True)).props("flat dense").classes("ghost-btn")
+                          on_click=lambda: safe.open_link(v["drive_url"])).props("flat dense").classes("ghost-btn")
         src = resume_src(v.get("html_path", ""))
         if src:
-            ui.html(f'<iframe class="preview-frame q-mt-sm" src="{E(src)}"></iframe>').classes("w-full")
+            ui.html(f'<iframe sandbox class="preview-frame q-mt-sm" src="{E(src)}"></iframe>').classes("w-full")
         else:
             with ui.card().classes("glass w-full q-pa-lg q-mt-sm items-center"):
                 ui.label("No local preview for this version (it was built before previews existed).").classes("muted")
                 if v.get("drive_url"):
-                    ui.button("Open in Google Docs", on_click=lambda: ui.navigate.to(v["drive_url"], new_tab=True)) \
+                    ui.button("Open in Google Docs", on_click=lambda: safe.open_link(v["drive_url"])) \
                         .classes("grad-btn")
 
     if len(versions) > 1:
@@ -309,7 +309,7 @@ def notes_panel(job: dict[str, Any], mark: Callable[[], None]) -> None:
             .props("outlined autogrow input-style='min-height:340px'").classes("col")
         with ui.card().classes("glass col q-pa-md"):
             ui.label("Preview").classes("section-h")
-            preview = ui.markdown(job.get("notes") or "_Nothing yet._")
+            preview = safe.SafeMarkdown(job.get("notes") or "_Nothing yet._")
     saved = ui.label("").classes("muted text-xs")
 
     def save() -> None:
@@ -617,7 +617,7 @@ def runs_page() -> None:
                 with ui.expansion(f"{fmt_date(r['started_at'])} · {r['kind']}", icon=icon).classes("w-full") \
                         .props(f"dense header-class=text-{color}"):
                     ui.label(r["prompt"]).classes("muted text-xs")
-                    ui.markdown(r.get("summary") or "_No summary._").classes("text-sm")
+                    safe.SafeMarkdown(r.get("summary") or "_No summary._").classes("text-sm")
                     if r.get("log_path"):
                         ui.button("Open full log", on_click=lambda _, p=r["log_path"]: open_path(p)) \
                             .props("flat dense no-caps").classes("text-primary")
@@ -823,8 +823,8 @@ def advanced_settings(cfg: dict[str, Any]) -> None:
         model = ui.input("Model (leave empty for your Claude Code default)", value=cfg["app"]["model"]) \
             .props("outlined dense").classes("w-96")
         ui.label("Tools a background run may use without asking").classes("section-h q-mt-md")
-        ui.label("Kept narrow on purpose: job postings are untrusted text, so runs can't send email, send messages or "
-                 "run general shell commands.").classes("muted text-sm")
+        ui.label("Kept narrow on purpose: job postings are untrusted text, so by default runs can't use a shell, send "
+                 "email or messages, or write outside a few JobScout data folders. Adding tools here loosens that.").classes("muted text-sm")
         tools = ui.textarea(value="\n".join(cfg["allowed_tools"])).props("outlined autogrow").classes("w-full")
 
         def save() -> None:
@@ -852,7 +852,8 @@ def launch(browser: bool = False) -> None:
             import webview  # noqa: F401
         except ImportError:
             native = False
-    kwargs: dict[str, Any] = dict(title="JobScout", dark=True, reload=False, favicon=str(paths.APP_DIR / "assets" / "jobscout.png"), show_welcome_message=False)
+    # Always bind to this PC only: there is no login, and NiceGUI's browser mode would listen on the whole network.
+    kwargs: dict[str, Any] = dict(host="127.0.0.1", title="JobScout", dark=True, reload=False, favicon=str(paths.APP_DIR / "assets" / "jobscout.png"), show_welcome_message=False)
     if native:
         from nicegui import native as nn
         app.native.window_args["min_size"] = (1100, 700)
