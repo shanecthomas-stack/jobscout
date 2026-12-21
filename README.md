@@ -64,6 +64,7 @@ Open **JobScout** from your desktop. The **Setup check** walks you through it:
 | Move a job along | Drag its card on **Pipeline**, or change its status in the job panel |
 | See everything about a job | Click it anywhere: overview, résumé preview, notes, timeline |
 | Apply for a job | Job panel → **Apply**: get the résumé as a PDF named for sending, open the posting, mark it applied |
+| Add a cover letter | **Apply** → **Cover letter**: use your own (saved in Settings › Cover letter) or have Claude write one. Keep it separate or add it to the résumé PDF |
 | See what you sent | The job's folder in `%USERPROFILE%\JobScout\Applications\` |
 | Get a different résumé | Job panel → **Rebuild résumé**, and tell Claude what to change |
 | Track a job you found yourself | **Add job** (top right), paste the description, build a résumé |

@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     notes TEXT DEFAULT '',            -- the user's own markdown notes
     starred INTEGER DEFAULT 0,
     next_step TEXT DEFAULT '', next_date TEXT DEFAULT '',
-    application TEXT DEFAULT '{}'     -- JSON: folder, file, version, prepared_at, sent_file, sent_version, sent_on
+    application TEXT DEFAULT '{}'     -- JSON, see apply.py
 );
 CREATE TABLE IF NOT EXISTS resumes (
     id INTEGER PRIMARY KEY,
@@ -148,23 +148,30 @@ def set_status(job_id: int, status: str, note: str = "") -> None:
 
 def update_application(job_id: int, **values: Any) -> None:
     with connect() as con:
-        _merge_application(con, job_id, values)
+        merge_application(con, job_id, values)
 
 
-def _merge_application(con: sqlite3.Connection, job_id: int, values: dict[str, Any]) -> None:
+def application(con: sqlite3.Connection, job_id: int) -> dict[str, Any]:
     row = con.execute("SELECT application FROM jobs WHERE id=?", (job_id,)).fetchone()
-    if row:
-        merged = json.loads(row["application"] or "{}") | values
-        con.execute("UPDATE jobs SET application=? WHERE id=?", (json.dumps(merged), job_id))
+    return json.loads(row["application"] or "{}") if row else {}
+
+
+def merge_application(con: sqlite3.Connection, job_id: int, values: dict[str, Any]) -> None:
+    con.execute("UPDATE jobs SET application=? WHERE id=?", (json.dumps(application(con, job_id) | values), job_id))
 
 
 def record_sent(con: sqlite3.Connection, job_id: int) -> None:
-    """Remember the prepared résumé as the one that was sent."""
-    row = con.execute("SELECT application FROM jobs WHERE id=?", (job_id,)).fetchone()
-    a = json.loads(row["application"] or "{}") if row else {}
-    if a.get("file") and (a.get("file"), a.get("version")) != (a.get("sent_file"), a.get("sent_version")):
-        _merge_application(con, job_id, {"sent_file": a["file"], "sent_version": a["version"], "sent_on": now()[:10]})
-        add_event(con, job_id, "resume", f"Applied with résumé v{a['version']} ({a['file']})")
+    """Remember the prepared résumé and the chosen cover letter as the ones that were sent."""
+    a = application(con, job_id)
+    letter = (a.get("letter") or "") if a.get("letter_mode") in ("mine", "ai") else ""
+    sent = {"sent_file": a.get("file") or "", "sent_version": a.get("version"), "sent_letter": letter,
+            "sent_letter_file": (a.get("letter_file") or "") if letter else ""}
+    if not (sent["sent_file"] or letter) or all((a.get(k) or "") == (v or "") for k, v in sent.items()):
+        return
+    merge_application(con, job_id, sent | {"sent_on": now()[:10]})
+    parts = [f"résumé v{a['version']} ({a['file']})"] if a.get("file") else []
+    parts += ["a cover letter"] if letter else []
+    add_event(con, job_id, "resume", "Applied with " + " and ".join(parts))
 
 
 def update_fields(job_id: int, **fields: Any) -> None:

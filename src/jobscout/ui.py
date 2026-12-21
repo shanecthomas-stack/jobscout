@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 from nicegui import app, run as background, ui
 
-from . import apply, config, db, importer, ingest, paths, runner, safe, system, theme
+from . import apply, config, db, importer, ingest, letters, paths, runner, safe, system, theme
 
 E = html.escape
 NAV = [("dashboard", "space_dashboard", "Dashboard", "/"), ("board", "view_kanban", "Pipeline", "/board"),
@@ -78,7 +78,10 @@ def chips(job: dict[str, Any]) -> str:
     if job.get("resume_count"):
         out.append(f'<span class="chip">📄 v{job["resume_count"]}</span>')
     if job.get("application", {}).get("sent_version"):
-        out.append(f'<span class="chip ok">sent v{job["application"]["sent_version"]}</span>')
+        extra = " + letter" if job["application"].get("sent_letter") else ""
+        out.append(f'<span class="chip ok">sent v{job["application"]["sent_version"]}{extra}</span>')
+    elif job.get("application", {}).get("sent_letter"):
+        out.append('<span class="chip ok">sent letter</span>')
     return " ".join(out)
 
 
@@ -416,20 +419,21 @@ def build_dialog(job: dict[str, Any]) -> None:
 
 
 def apply_dialog(job_id: int, on_done: Callable[[], None]) -> None:
-    """Everything for one application: the résumé file, the posting, and marking it as applied."""
+    """Everything for one application: the résumé file, a cover letter, the posting, and marking it as applied."""
     job = db.job(job_id)
     if not job:
         return
     versions = db.resumes(job_id)
     state: dict[str, Any] = {"version": versions[0]["version"] if versions else None, "busy": False, "error": ""}
 
-    with top_dialog().props("persistent") as d, ui.card().classes("glass q-pa-lg gap-3").style("width:640px;max-width:92vw"):
+    with top_dialog().props("persistent") as d, ui.card().classes("glass q-pa-lg gap-3").style("width:680px;max-width:92vw"):
         ui.label("Apply").classes("h-title text-xl")
         ui.label(f"{job.get('company')} – {job.get('title')}").classes("muted")
 
         async def get() -> None:
             state.update(busy=True, error="")
             resume_step.refresh()
+            combine_row.refresh()
             try:
                 p = await background.io_bound(apply.prepare, job_id, state["version"])
                 await show(p)
@@ -438,6 +442,7 @@ def apply_dialog(job_id: int, on_done: Callable[[], None]) -> None:
             finally:
                 state["busy"] = False
             resume_step.refresh()
+            combine_row.refresh()
 
         async def show(p: Path) -> None:
             copied = await background.io_bound(apply.reveal, p)
@@ -482,9 +487,10 @@ def apply_dialog(job_id: int, on_done: Callable[[], None]) -> None:
                     else:
                         ui.button("Get résumé file", icon="download", on_click=get).classes("grad-btn")
         resume_step()
+        save_letter, combine_row = letter_step(job, state, show)
 
         with ui.card().classes("glass w-full q-pa-md gap-2"):
-            ui.label("2. Apply on the site").classes("section-h q-ma-none")
+            ui.label("3. Apply on the site").classes("section-h q-ma-none")
             if job.get("url"):
                 ui.button("Open posting", icon="open_in_new", on_click=lambda: safe.open_link(job["url"])).props("flat") \
                     .classes("ghost-btn")
@@ -495,21 +501,185 @@ def apply_dialog(job_id: int, on_done: Callable[[], None]) -> None:
             if state["busy"]:
                 ui.notify("Your résumé is still downloading. Try again in a moment.", type="warning")
                 return
-            apply.mark_applied(job_id)
+            if not save_letter(True):
+                return
+            try:
+                apply.mark_applied(job_id)
+            except apply.ApplyError as e:
+                ui.notify(str(e), type="warning")
+                return
             d.close()
             ui.notify("Marked as applied.", type="positive")
             on_done()
 
         with ui.card().classes("glass w-full q-pa-md gap-2"):
-            ui.label("3. Once you've submitted it").classes("section-h q-ma-none")
+            ui.label("4. Once you've submitted it").classes("section-h q-ma-none")
             early = job["status"] in ("new", "shortlisted", "resume_ready", "skipped")
-            ui.button("Mark as applied" if early else "Save this résumé as the one I sent", icon="check",
+            ui.button("Mark as applied" if early else "Save these as the ones I sent", icon="check",
                       on_click=applied).props("flat").classes("ghost-btn")
         with ui.row().classes("w-full justify-end"):
-            ui.button("Close", on_click=d.close).props("flat").classes("ghost-btn")
+            ui.button("Close", on_click=lambda: save_letter() and d.close()).props("flat").classes("ghost-btn")
     d.open()
     if len(versions) == 1 and not apply.ready_file(job, state["version"]):
         ui.timer(0.1, get, once=True)       # nothing to choose, so start straight away
+
+
+def letter_step(job: dict[str, Any], resume: dict[str, Any], show: Callable[[Path], Any]) -> tuple[Callable[..., bool], Any]:
+    """The cover letter part of Apply. Returns a function that saves the letter, and the 'add to résumé' checkbox."""
+    job_id = job["id"]
+    a = job["application"]
+    mode = a.get("letter_mode") or ("ai" if a.get("letter_ai") else config.load()["letters"]["default"])
+    s: dict[str, Any] = {"mode": mode, "touched": False, "error": "", "again": False}
+    s["text"] = (a.get("letter") if a.get("letter_mode") else "") or letters.text_for(job, mode)
+
+    def writing() -> bool:
+        run = runner.current()
+        return bool(run and run.active and run.kind == "letter" and letters.job_id_of(run.prompt) == job_id)
+
+    def save(using: bool = False) -> bool:
+        """A letter that's only been looked at isn't saved as this job's choice until the user edits or uses it."""
+        if not (s["touched"] or using) or writing():
+            return True
+        try:
+            apply.save_letter(job_id, s["mode"], s["text"] or "")
+        except apply.ApplyError as e:
+            ui.notify(str(e), type="warning")
+            return False
+        s["touched"] = False
+        return True
+
+    def choose(value: str) -> None:
+        save()
+        s.update(mode=value, text=letters.text_for(db.job(job_id) or job, value), touched=True, error="", again=False)
+        save()
+        step.refresh()
+
+    def edited(value: str) -> None:
+        s.update(text=value or "", touched=True)
+
+    def write(description: str, instructions: str) -> None:
+        if not save():
+            return
+        run = runner.current()
+        if run and run.active:
+            ui.notify("A run is already in progress. Try again when it finishes.", type="warning")
+            return
+        if description != (job.get("description") or ""):
+            db.update_fields(job_id, description=description)
+            job["description"] = description
+        s.update(error="", again=False)
+        runner.start("letter", letters.request(db.job(job_id) or job, instructions, resume["version"]))
+        step.refresh()
+
+    def finished() -> None:
+        if writing():
+            return
+        run = runner.current()
+        if run and run.status == "done":
+            s.update(mode="ai", text=letters.text_for(db.job(job_id) or job, "ai"), touched=True)
+            save()
+        else:
+            s["error"] = next((t for k, t in reversed(run.lines if run else []) if k == "error"), "The letter wasn't written.")
+        step.refresh()
+
+    async def as_pdf() -> None:
+        if save(True):
+            try:
+                await show(await background.io_bound(apply.make_letter, job_id))
+            except apply.ApplyError as e:
+                ui.notify(str(e), type="warning")
+
+    async def copy() -> None:
+        if save(True):
+            ok = await background.io_bound(apply.copy_text, s["text"] or "")
+            ui.notify("Letter copied." if ok else "Couldn't copy it. Select the text and press Ctrl+C.",
+                      type="positive" if ok else "warning")
+
+    def combine(on: bool) -> None:
+        try:
+            if save(True):
+                apply.set_combined(job_id, on)
+                if on:
+                    ui.notify("The letter is the last page of your résumé PDF." if apply.ready_file(db.job(job_id) or job)
+                              else "The letter will be added when you get the résumé file.", type="positive")
+                return
+        except apply.ApplyError as e:
+            ui.notify(str(e), type="warning")
+        combine_row.refresh()
+
+    @ui.refreshable
+    def combine_row() -> None:
+        now = (db.job(job_id) or job)["application"]
+        pdf = (now.get("file") or ".pdf").lower().endswith(".pdf")
+        box = ui.checkbox("Add the cover letter to the résumé PDF", value=bool(now.get("combined")) and pdf,
+                          on_change=lambda e: combine(bool(e.value)))
+        box.set_enabled(pdf and not resume["busy"])
+        ui.label("For sites with only one upload. The letter goes after the résumé." if pdf else
+                 "Only possible when your résumé is a PDF.").classes("muted text-sm")
+
+    def ask_claude(again: bool) -> None:
+        desc = None
+        if not job.get("description"):
+            desc = ui.textarea("Job description", placeholder="Paste the posting text so the letter can speak to it.") \
+                .props("outlined autogrow input-style='max-height:160px'").classes("w-full")
+        wish = ui.textarea("Instructions for Claude (optional)", placeholder="e.g. Mention my payments work, keep it short") \
+            .props("outlined autogrow").classes("w-full")
+        with ui.row().classes("gap-2"):
+            ui.button("Replace this letter" if again else "Write cover letter", icon="auto_awesome",
+                      on_click=lambda: write((desc.value or "") if desc else job.get("description") or "", wish.value or "")) \
+                .classes("grad-btn")
+            if again:
+                ui.button("Cancel", on_click=lambda: (s.update(again=False), step.refresh())).props("flat") \
+                    .classes("ghost-btn")
+
+    @ui.refreshable
+    def step() -> None:
+        with ui.card().classes("glass w-full q-pa-md gap-2"):
+            ui.label("2. Cover letter (optional)").classes("section-h q-ma-none")
+            busy = writing()
+            ui.toggle(letters.MODES, value=s["mode"], on_change=lambda e: choose(e.value)) \
+                .props("no-caps unelevated" + (" disable" if busy else ""))
+            if busy:
+                with ui.row().classes("items-center gap-3"):
+                    ui.spinner(size="22px")
+                    ui.label("Claude is writing your letter… You can close this and come back.")
+                ui.timer(1.0, finished)
+                return
+            if s["error"]:
+                ui.label(s["error"]).classes("text-warning")
+            if s["mode"] == "none":
+                return
+            if s["mode"] == "mine" and not (s["text"] or letters.own()):
+                ui.label("You haven't saved your own letter yet. Add it in Settings › Cover letter.")
+                return
+            if s["mode"] == "ai" and not s["text"]:
+                ask_claude(False)
+                return
+            box = ui.textarea(value=s["text"], on_change=lambda e: edited(e.value)) \
+                .props("outlined input-style='height:220px'").classes("w-full")
+            box.on("blur", lambda: save())
+            note = (db.job(job_id) or job)["application"].get("letter_note") if s["mode"] == "ai" else ""
+            if note:
+                with ui.row().classes("w-full items-start gap-2 no-wrap"):
+                    ui.icon("lightbulb", color="warning", size="20px")
+                    ui.label(note).classes("text-sm").style("white-space:pre-line")
+            if letters.is_upwork(job):
+                ui.label().classes("muted text-sm").bind_text_from(
+                    box, "value", lambda v: f"{len(v or ''):,} of Upwork's {letters.UPWORK_LIMIT:,} characters"
+                    + (". Shorten it before you submit." if len(v or "") > letters.UPWORK_LIMIT else ""))
+            if s["again"]:
+                ask_claude(True)
+                return
+            with ui.row().classes("gap-2"):
+                ui.button("Copy text", icon="content_copy", on_click=copy).props("flat").classes("ghost-btn")
+                ui.button("Save as PDF", icon="picture_as_pdf", on_click=as_pdf).props("flat").classes("ghost-btn") \
+                    .tooltip("Opens the job's folder and copies the file's path")
+                if s["mode"] == "ai":
+                    ui.button("Write it again", icon="refresh", on_click=lambda: (s.update(again=True), step.refresh())) \
+                        .props("flat").classes("ghost-btn")
+            combine_row()
+    step()
+    return save, combine_row
 
 
 def resume_picker() -> dict[str, Any]:
@@ -875,6 +1045,7 @@ def settings_page(saved: str = "") -> None:
         t_req = ui.tab("Requirements", icon="checklist")
         t_prof = ui.tab("Profile", icon="badge")
         t_hist = ui.tab("Work history", icon="history_edu")
+        t_letter = ui.tab("Cover letter", icon="mail")
         t_search = ui.tab("Search", icon="travel_explore")
         t_sched = ui.tab("Schedule", icon="schedule")
         t_setup = ui.tab("Setup check", icon="health_and_safety")
@@ -890,6 +1061,8 @@ def settings_page(saved: str = "") -> None:
                                         "the more detail the better.")):
             with ui.tab_panel(tab).classes("q-pa-none"):
                 md_editor(path, help_text)
+        with ui.tab_panel(t_letter).classes("q-pa-none"):
+            letter_settings(cfg)
         with ui.tab_panel(t_search).classes("q-pa-none"):
             search_settings(cfg)
         with ui.tab_panel(t_sched).classes("q-pa-none"):
@@ -1139,6 +1312,31 @@ def import_questions(missing: list[str], answers: dict[str, Callable[[], str]]) 
     for label in left:
         field = ui.input(label).props("outlined dense").classes("w-full")
         answers[label] = lambda field=field: field.value or ""
+
+
+def letter_settings(cfg: dict[str, Any]) -> None:
+    with ui.card().classes("glass w-full q-pa-lg gap-3"):
+        ui.label("Your own cover letter").classes("section-h q-ma-none")
+        ui.label("Paste it here once and use it for any job. {company} and {job title} are replaced with each job's own; "
+                 "everything else stays word for word. When Claude writes a letter, it also uses this as a guide to your "
+                 "tone.").classes("muted text-sm")
+        text = ui.textarea(value=letters.own(),
+                           placeholder="Dear {company} hiring team,\n\nI'm applying for the {job title} role…") \
+            .props("outlined input-style='min-height:34vh'").classes("w-full")
+        ui.separator().classes("q-my-sm")
+        ui.label("When you click Apply").classes("section-h q-ma-none")
+        first = ui.select(letters.MODES, value=cfg["letters"]["default"], label="Start with") \
+            .props("outlined dense").classes("w-64")
+        auto = ui.switch("Have Claude write a cover letter with every résumé it builds", value=cfg["letters"]["auto"])
+        ui.label("Off: Claude writes one only when you ask. On: uses more of your Claude allowance.").classes("muted text-sm")
+
+        def save() -> None:
+            paths.LETTER.write_text(letters.clean(text.value) + "\n", encoding="utf-8")
+            cfg["letters"] = {"default": first.value, "auto": bool(auto.value)}
+            config.save(cfg)
+            ui.notify("Cover letter settings saved", type="positive")
+        with ui.row().classes("w-full justify-end"):
+            ui.button("Save", icon="save", on_click=save).classes("grad-btn")
 
 
 def search_settings(cfg: dict[str, Any]) -> None:

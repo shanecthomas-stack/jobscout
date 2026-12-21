@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import config, db, importer, ingest, paths
+from . import config, db, importer, ingest, letters, paths
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
@@ -35,6 +35,8 @@ def scan_prompt(cfg: dict[str, Any], dry_run: bool = False) -> str:
     r = cfg["run"]
     args = [f"--max {r['max']}", f"--min-score {r['min_score']}", f"--since {r['since']}",
             f"--sources {','.join(r['sources'])}"]
+    if cfg["letters"]["auto"]:
+        args.append("--letters")
     if dry_run:
         args.append("--dry-run")
     return "/job-scout " + " ".join(args)
@@ -50,6 +52,7 @@ def build_request(job: dict[str, Any], instructions: str) -> Path:
         "fit": job.get("fit", {}),
         "instructions": instructions.strip(),
         "previous_resume_html": prev[0] if prev else "",
+        "cover_letter": config.load()["letters"]["auto"] and not job["application"].get("letter_ai"),
         "requested_at": db.now(),
     }
     p = paths.REQUESTS / f"build-{datetime.now():%Y%m%d-%H%M%S}-{job['id']}.json"
@@ -150,8 +153,9 @@ def _execute(run: Run) -> None:
         db.finish_run(run.run_id, "failed", None, "Claude Code not found")
         return
     ingest.import_inbox()                       # make sure seen.txt is current before the skill reads it
-    if run.kind == "import":
-        cfg = cfg | {"allowed_tools": importer.allowed_tools()}
+    drafts = {"import": importer, "letter": letters}.get(run.kind)      # runs that only write one draft
+    if drafts:
+        cfg = cfg | {"allowed_tools": drafts.allowed_tools()}
         shutil.rmtree(paths.WORK, ignore_errors=True)       # never pick up a draft left by an earlier run
     cmd = build_command(claude, run.prompt, cfg)
     run.status = "running"
@@ -168,10 +172,10 @@ def _execute(run: Run) -> None:
             code = run.proc.wait()
     except OSError as e:
         run.lines.append(("error", f"Could not start Claude Code: {e}"))
-    if run.kind == "import" and code == 0 and run.status != "cancelled":
+    if drafts and code == 0 and run.status != "cancelled":
         try:
-            importer.collect(log_path)
-        except importer.ImportFailed as e:
+            importer.collect(log_path) if run.kind == "import" else letters.collect(run.prompt, run.result)
+        except (importer.ImportFailed, letters.LetterError) as e:
             code = 1
             run.lines.append(("error", str(e)))
     shutil.rmtree(paths.WORK, ignore_errors=True)   # scratch files (may hold a copy of the master history)

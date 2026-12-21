@@ -11,7 +11,8 @@ Inbox file format (written by the job-scout skill, one file per run):
       "decision": "tailored|next_up|below|skip", "reason": "one line",
       "description": "posting text or summary",
       "why": [...], "gaps": [...], "talking_points": [...], "flags": [...],
-      "resume": {"drive_url": "...", "html_file": "resumes/<slug>/<file>.html", "instructions": "..."}
+      "resume": {"drive_url": "...", "html_file": "resumes/<slug>/<file>.html", "instructions": "..."},
+      "cover_letter": "plain text, only if the run was asked for one"
   }]
 }
 """
@@ -26,7 +27,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from . import db, paths
+from . import db, letters, paths
 
 STATUS_FOR_DECISION = {"tailored": "resume_ready", "skip": "skipped"}
 # File types accepted for a résumé the user adds. Nothing here can run as a program.
@@ -132,6 +133,9 @@ def import_payload(data: dict[str, Any]) -> dict[str, int]:
         for j in data.get("jobs", []):
             job_id, created = upsert(j, con)
             stats["new" if created else "updated"] += 1
+            letter = letters.clean(j.get("cover_letter"))
+            if 0 < len(letter) <= letters.MAX_CHARS and not db.application(con, job_id).get("letter_ai"):
+                db.merge_application(con, job_id, {"letter_ai": letter})      # never replaces one that exists
             r = j.get("resume") or {}
             if r.get("drive_url") or r.get("html_file"):
                 add_resume(con, job_id, r.get("drive_url", ""), r.get("html_file", ""), r.get("instructions", ""))

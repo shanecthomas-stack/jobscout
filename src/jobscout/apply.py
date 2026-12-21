@@ -1,6 +1,18 @@
-"""Getting an application ready: the résumé as a properly named file in the job's own folder, and what was sent."""
+"""Getting an application ready: the résumé and cover letter as properly named files in the job's own folder, and what
+was sent.
+
+Kept as JSON in jobs.application:
+    folder, file, version, prepared_at      the job's folder, and the résumé file prepared in it
+    letter_mode, letter                     the user's choice (none, mine, ai) and the text to send
+    letter_mine, letter_ai                  this job's own version of each kind of letter
+    letter_note                             what Claude said to check in its letter
+    letter_file, letter_hash                the letter as a PDF, and which text it was made from
+    combined, resume_hash                   whether the letter is added to the résumé PDF, and which text is in it
+    sent_*                                  what was used when the job was marked as applied
+"""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -10,7 +22,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
-from . import config, db, importer, ingest, paths, runner
+from . import config, db, importer, ingest, letters, paths, runner
 
 DOWNLOAD = "mcp__claude_ai_Google_Drive__download_file_content"
 COPY_TYPES = (".pdf", ".docx", ".doc", ".odt", ".rtf", ".txt")      # added files that can be sent as they are
@@ -27,12 +39,12 @@ def _safe(name: str, limit: int = 90) -> str:
     return re.sub(r"\s+", " ", name).strip(" .")[:limit].strip(" .")
 
 
-def file_stem() -> str:
+def file_stem(what: str = "Resume") -> str:
     """'Jo Lee - Resume', from the name in Requirements."""
     header = importer.section(paths.REQUIREMENTS.read_text(encoding="utf-8"), "Résumé header")
     name = importer.get_line(header, "Name") or ""
     name = "" if importer._is_empty_value(name) else _safe(name)
-    return f"{name} - Resume" if name else "Resume"
+    return f"{name} - {what}" if name else what
 
 
 def folder(job: dict[str, Any]) -> Path:
@@ -79,22 +91,126 @@ def prepare(job_id: int, version: int) -> Path:
 
 
 def _store(job_id: int, version: int, content: bytes, ext: str) -> Path:
+    job = _job(job_id)
+    for old in paths.PDFS.glob(f"job-{job_id}-v{version}.*"):
+        old.unlink()
+    (paths.PDFS / f"job-{job_id}-v{version}{ext}").write_bytes(content)
+    if ext != ".pdf":
+        job["application"]["combined"] = False
+    data, used = _compose(job["application"], content)
+    dest = _write(job, f"{file_stem()}{ext}", data, "sent_file")
+    db.update_application(job_id, file=dest.name, version=version, prepared_at=db.now(), resume_hash=used,
+                          combined=bool(job["application"].get("combined")))
+    return dest
+
+
+def _job(job_id: int) -> dict[str, Any]:
     job = db.job(job_id)
     if not job:
         raise ApplyError("That job no longer exists.")
-    dest = folder(job) / f"{file_stem()}{ext}"
+    return job
+
+
+def _write(job: dict[str, Any], name: str, content: bytes, sent_key: str) -> Path:
+    """Write a file in the job's folder. If one by that name was already sent, that copy is kept under a dated name."""
+    dest = folder(job) / name
     dest.parent.mkdir(parents=True, exist_ok=True)
     a = job["application"]
     try:
-        if a.get("sent_file") == dest.name and dest.is_file() and dest.read_bytes() != content:
-            kept = _free_name(dest, a.get("sent_on") or date.today().isoformat())      # never replace what was sent
+        if a.get(sent_key) == dest.name and dest.is_file() and dest.read_bytes() != content:
+            kept = _free_name(dest, a.get("sent_on") or date.today().isoformat())
             dest.rename(kept)
-            db.update_application(job_id, sent_file=kept.name)
+            db.update_application(job["id"], **{sent_key: kept.name})
         dest.write_bytes(content)
     except PermissionError:
         raise ApplyError(f"“{dest.name}” is open in another program. Close it and try again.") from None
-    db.update_application(job_id, file=dest.name, version=version, prepared_at=db.now())
     return dest
+
+
+# ───────────────────────────── cover letter ─────────────────────────────
+
+def letter_text(a: dict[str, Any]) -> str:
+    return (a.get("letter") or "") if a.get("letter_mode") in ("mine", "ai") else ""
+
+
+def _hash(text: str) -> str:
+    return hashlib.sha1(text.encode()).hexdigest() if text else ""
+
+
+def _compose(a: dict[str, Any], resume: bytes) -> tuple[bytes, str]:
+    """The résumé, with the letter added if the user asked for that, and a hash of the letter used."""
+    text = letter_text(a) if a.get("combined") else ""
+    if not text:
+        return resume, ""
+    try:
+        return letters.append(resume, letters.to_pdf(text)), _hash(text)
+    except letters.LetterError as e:
+        raise ApplyError(str(e)) from e
+
+
+def _base(job: dict[str, Any]) -> bytes:
+    """The prepared résumé without any letter in it."""
+    a = job["application"]
+    cached = paths.PDFS / f"job-{job['id']}-v{a.get('version')}{Path(a.get('file') or '').suffix}"
+    if cached.is_file():
+        return cached.read_bytes()
+    now = ready_file(job)
+    if now and not a.get("resume_hash"):
+        cached.write_bytes(now.read_bytes())
+        return cached.read_bytes()
+    raise ApplyError("Click Get it again first, so JobScout has a fresh copy of the résumé.")
+
+
+def save_letter(job_id: int, mode: str, text: str) -> None:
+    """Keep the user's choice and wording, and bring any files already made up to date."""
+    text = letters.clean(text) if mode in ("mine", "ai") else ""
+    values: dict[str, Any] = {"letter_mode": mode, "letter": text}
+    if mode == "ai":
+        values["letter_ai"] = text
+    elif mode == "mine":
+        values["letter_mine"] = "" if text == letters.fill(letters.own(), _job(job_id)) else text
+    db.update_application(job_id, **values)
+    sync(job_id)
+
+
+def sync(job_id: int) -> None:
+    """Rewrite prepared files whose letter has changed since. Quick: nothing is downloaded."""
+    job = _job(job_id)
+    a, text = job["application"], letter_text(job["application"])
+    if ready_file(job) and (a.get("resume_hash") or "") != (_hash(text) if a.get("combined") else ""):
+        data, used = _compose(a, _base(job))
+        _write(job, a["file"], data, "sent_file")
+        db.update_application(job_id, resume_hash=used)
+    if a.get("letter_file") and a.get("letter_hash") != _hash(text):
+        if text:
+            make_letter(job_id)
+        else:
+            if a["letter_file"] != a.get("sent_letter_file"):
+                (folder(job) / a["letter_file"]).unlink(missing_ok=True)
+            db.update_application(job_id, letter_file="", letter_hash="")
+
+
+def make_letter(job_id: int) -> Path:
+    """The cover letter as its own PDF in the job's folder."""
+    job = _job(job_id)
+    a, text = job["application"], letter_text(job["application"])
+    if not text:
+        raise ApplyError("There's no cover letter to save yet.")
+    dest = folder(job) / f"{file_stem('Cover Letter')}.pdf"
+    if not (a.get("letter_file") == dest.name and a.get("letter_hash") == _hash(text) and dest.is_file()):
+        dest = _write(job, dest.name, letters.to_pdf(text), "sent_letter_file")
+        db.update_application(job_id, letter_file=dest.name, letter_hash=_hash(text))
+    return dest
+
+
+def set_combined(job_id: int, on: bool) -> None:
+    before = bool(_job(job_id)["application"].get("combined"))
+    db.update_application(job_id, combined=on)
+    try:
+        sync(job_id)
+    except ApplyError:
+        db.update_application(job_id, combined=before)
+        raise
 
 
 def _free_name(dest: Path, day: str) -> Path:
@@ -188,6 +304,10 @@ def mark_applied(job_id: int) -> None:
     job = db.job(job_id)
     if not job:
         return
+    sync(job_id)
+    a = _job(job_id)["application"]
+    if letter_text(a) and not a.get("resume_hash"):
+        make_letter(job_id)         # keep the letter in the job's folder even if it was pasted into a form
     if job["status"] in ("applied", *db.OPEN[4:], *db.CLOSED):
         if job["status"] != "skipped":
             with db.connect() as con:
