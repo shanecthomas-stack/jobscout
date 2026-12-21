@@ -9,6 +9,7 @@ src/jobscout/
   theme.py      dark theme CSS and small visual helpers
   db.py         SQLite schema and queries (jobs, resumes, events, runs)
   ingest.py     imports skill output (inbox/*.json), the old tracker.csv, and manual jobs
+  apply.py      the Apply steps: résumé file per job, Google Docs to PDF, what was sent
   importer.py   work-history import: draft, review, apply, backups
   runner.py     runs `claude -p "/job-scout ..."` in the background and streams its progress
   safe.py       sanitizes posting text and links before display

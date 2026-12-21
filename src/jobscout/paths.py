@@ -15,6 +15,7 @@ updated or reinstalled without touching it:
         inbox/                     results the skill writes, imported by the app
         requests/                  one-off résumé build requests from the app to the skill
         resumes/                   local HTML copy of every résumé version (for previews)
+        Applications/              one folder per job applied to, with the résumé file that was sent
         imports/                   work-history imports waiting for review, and backups
         runs/                      log of every run
 """
@@ -45,13 +46,14 @@ REQUESTS = DATA / "requests"
 RESUMES = DATA / "resumes"
 RUNS = DATA / "runs"
 IMPORTS = DATA / "imports"
+APPLICATIONS = DATA / "Applications"
 WORK = DATA / "work"                                   # run scratch space, emptied after every run
 LEGACY_TRACKER = DATA / "tracker.csv"
 
 
 def ensure() -> None:
     migrate_old_home()
-    for d in (DATA, INBOX, INBOX / "processed", REQUESTS, RESUMES, RUNS, IMPORTS):
+    for d in (DATA, INBOX, INBOX / "processed", REQUESTS, RESUMES, RUNS, IMPORTS, APPLICATIONS):
         d.mkdir(parents=True, exist_ok=True)
     for name, dest in (("requirements.md", REQUIREMENTS), ("profile.md", PROFILE)):
         if not dest.exists() and (TEMPLATES / name).exists():

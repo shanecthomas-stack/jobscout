@@ -10,9 +10,9 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
 
-from nicegui import app, ui
+from nicegui import app, run as background, ui
 
-from . import config, db, importer, ingest, paths, runner, safe, system, theme
+from . import apply, config, db, importer, ingest, paths, runner, safe, system, theme
 
 E = html.escape
 NAV = [("dashboard", "space_dashboard", "Dashboard", "/"), ("board", "view_kanban", "Pipeline", "/board"),
@@ -77,6 +77,8 @@ def chips(job: dict[str, Any]) -> str:
         out.append(f'<span class="chip">applied {E(fmt_date(job["applied_at"][:10]))}</span>')
     if job.get("resume_count"):
         out.append(f'<span class="chip">📄 v{job["resume_count"]}</span>')
+    if job.get("application", {}).get("sent_version"):
+        out.append(f'<span class="chip ok">sent v{job["application"]["sent_version"]}</span>')
     return " ".join(out)
 
 
@@ -215,7 +217,13 @@ def open_job(job_id: int, on_change: Callable[[], None] | None = None) -> None:
                         timeline.refresh()
                         ui.notify(f"Moved to {db.LABEL[e.value]}", type="positive")
                     st.on_value_change(status_changed)
+            def reopen() -> None:
+                mark()
+                dlg.close()
+                open_job(job_id, on_change)
+
             with ui.row().classes("gap-2"):
+                ui.button("Apply", icon="send", on_click=lambda: apply_dialog(job_id, reopen)).classes("grad-btn")
                 if job.get("url"):
                     ui.button("Open posting", icon="open_in_new",
                               on_click=lambda: safe.open_link(job["url"])).props("flat").classes("ghost-btn")
@@ -223,13 +231,8 @@ def open_job(job_id: int, on_change: Callable[[], None] | None = None) -> None:
                     ui.button("Open résumé", icon="description",
                               on_click=lambda: safe.open_link(job["resume_url"])).props("flat").classes("ghost-btn")
                 ui.button("Build résumé" if not job.get("resume_count") else "Rebuild résumé", icon="auto_awesome",
-                          on_click=lambda: build_dialog(job)).classes("grad-btn")
-
-                def attached() -> None:
-                    mark()
-                    dlg.close()
-                    open_job(job_id, on_change)
-                ui.button("Add my own résumé", icon="attach_file", on_click=lambda: attach_dialog(job, attached)) \
+                          on_click=lambda: build_dialog(job)).props("flat").classes("ghost-btn")
+                ui.button("Add my own résumé", icon="attach_file", on_click=lambda: attach_dialog(job, reopen)) \
                     .props("flat").classes("ghost-btn")
 
             with ui.tabs().classes("w-full").props("align=left inline-label no-caps active-color=white indicator-color=primary") as tabs:
@@ -410,6 +413,103 @@ def build_dialog(job: dict[str, Any]) -> None:
             ui.button("Cancel", on_click=d.close).props("flat").classes("ghost-btn")
             ui.button("Build résumé", icon="auto_awesome", on_click=go).classes("grad-btn")
     d.open()
+
+
+def apply_dialog(job_id: int, on_done: Callable[[], None]) -> None:
+    """Everything for one application: the résumé file, the posting, and marking it as applied."""
+    job = db.job(job_id)
+    if not job:
+        return
+    versions = db.resumes(job_id)
+    state: dict[str, Any] = {"version": versions[0]["version"] if versions else None, "busy": False, "error": ""}
+
+    with top_dialog().props("persistent") as d, ui.card().classes("glass q-pa-lg gap-3").style("width:640px;max-width:92vw"):
+        ui.label("Apply").classes("h-title text-xl")
+        ui.label(f"{job.get('company')} – {job.get('title')}").classes("muted")
+
+        async def get() -> None:
+            state.update(busy=True, error="")
+            resume_step.refresh()
+            try:
+                p = await background.io_bound(apply.prepare, job_id, state["version"])
+                await show(p)
+            except apply.ApplyError as e:
+                state["error"] = str(e)
+            finally:
+                state["busy"] = False
+            resume_step.refresh()
+
+        async def show(p: Path) -> None:
+            copied = await background.io_bound(apply.reveal, p)
+            ui.notify("Folder opened and file path copied. In the site's file picker, press Ctrl+V, then Enter." if copied
+                      else "Folder opened.", type="positive", multi_line=True)
+
+        @ui.refreshable
+        def resume_step() -> None:
+            with ui.card().classes("glass w-full q-pa-md gap-2"):
+                ui.label("1. Your résumé").classes("section-h q-ma-none")
+                if not versions:
+                    ui.label("There's no résumé for this job yet.")
+                    with ui.row().classes("gap-2"):
+                        ui.button("Build résumé", icon="auto_awesome", on_click=lambda: (d.close(), build_dialog(job))) \
+                            .props("flat").classes("ghost-btn")
+                        ui.button("Add my own résumé", icon="attach_file",
+                                  on_click=lambda: (d.close(), attach_dialog(job, on_done))).props("flat").classes("ghost-btn")
+                    return
+                if len(versions) > 1:
+                    ui.select({v["version"]: f"v{v['version']} · {fmt_date(v['created_at'])}" for v in versions},
+                              value=state["version"], label="Version",
+                              on_change=lambda e: (state.update(version=e.value, error=""), resume_step.refresh())) \
+                        .props("outlined dense" + (" disable" if state["busy"] else "")).classes("w-60")
+                if state["busy"]:
+                    with ui.row().classes("items-center gap-3"):
+                        ui.spinner(size="22px")
+                        ui.label("Getting the latest version from Google Docs… about 20 seconds.")
+                    return
+                if state["error"]:
+                    ui.label(state["error"]).classes("text-warning")
+                now = db.job(job_id)
+                file = apply.ready_file(now, state["version"])
+                if file:
+                    ui.label(file.name).classes("text-weight-bold")
+                    ui.label(f"Made from v{state['version']}, {apply.prepared_at(now):%b %d, %I:%M %p}. In "
+                             f"Applications › {file.parent.name}").classes("muted text-sm")
+                with ui.row().classes("gap-2"):
+                    if file:
+                        ui.button("Open folder and copy path", icon="folder_open", on_click=lambda: show(file)).classes("grad-btn")
+                        ui.button("Get it again", icon="refresh", on_click=get).props("flat").classes("ghost-btn") \
+                            .tooltip("Use this if you've edited the résumé in Google Docs since")
+                    else:
+                        ui.button("Get résumé file", icon="download", on_click=get).classes("grad-btn")
+        resume_step()
+
+        with ui.card().classes("glass w-full q-pa-md gap-2"):
+            ui.label("2. Apply on the site").classes("section-h q-ma-none")
+            if job.get("url"):
+                ui.button("Open posting", icon="open_in_new", on_click=lambda: safe.open_link(job["url"])).props("flat") \
+                    .classes("ghost-btn")
+            else:
+                ui.label("This job has no link saved.").classes("muted")
+
+        def applied() -> None:
+            if state["busy"]:
+                ui.notify("Your résumé is still downloading. Try again in a moment.", type="warning")
+                return
+            apply.mark_applied(job_id)
+            d.close()
+            ui.notify("Marked as applied.", type="positive")
+            on_done()
+
+        with ui.card().classes("glass w-full q-pa-md gap-2"):
+            ui.label("3. Once you've submitted it").classes("section-h q-ma-none")
+            early = job["status"] in ("new", "shortlisted", "resume_ready", "skipped")
+            ui.button("Mark as applied" if early else "Save this résumé as the one I sent", icon="check",
+                      on_click=applied).props("flat").classes("ghost-btn")
+        with ui.row().classes("w-full justify-end"):
+            ui.button("Close", on_click=d.close).props("flat").classes("ghost-btn")
+    d.open()
+    if len(versions) == 1 and not apply.ready_file(job, state["version"]):
+        ui.timer(0.1, get, once=True)       # nothing to choose, so start straight away
 
 
 def resume_picker() -> dict[str, Any]:

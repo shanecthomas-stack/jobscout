@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     fit TEXT DEFAULT '{}',            -- JSON: why, gaps, talking_points, flags
     notes TEXT DEFAULT '',            -- the user's own markdown notes
     starred INTEGER DEFAULT 0,
-    next_step TEXT DEFAULT '', next_date TEXT DEFAULT ''
+    next_step TEXT DEFAULT '', next_date TEXT DEFAULT '',
+    application TEXT DEFAULT '{}'     -- JSON: folder, file, version, prepared_at, sent_file, sent_version, sent_on
 );
 CREATE TABLE IF NOT EXISTS resumes (
     id INTEGER PRIMARY KEY,
@@ -83,6 +84,8 @@ def init() -> None:
     with connect() as con:
         con.execute("PRAGMA journal_mode = WAL")
         con.executescript(SCHEMA)
+        if "application" not in {r["name"] for r in con.execute("PRAGMA table_info(jobs)")}:      # added after 0.1.0
+            con.execute("ALTER TABLE jobs ADD COLUMN application TEXT DEFAULT '{}'")
         # A run still marked "running" from an earlier session was interrupted (app closed or PC restarted).
         con.execute("UPDATE runs SET status='interrupted', finished_at=COALESCE(finished_at, ?) WHERE status='running'",
                     (now(),))
@@ -90,10 +93,11 @@ def init() -> None:
 
 def job_dict(row: sqlite3.Row) -> dict[str, Any]:
     d = dict(row)
-    try:
-        d["fit"] = json.loads(d.get("fit") or "{}")
-    except json.JSONDecodeError:
-        d["fit"] = {}
+    for col in ("fit", "application"):
+        try:
+            d[col] = json.loads(d.get(col) or "{}")
+        except json.JSONDecodeError:
+            d[col] = {}
     return d
 
 
@@ -138,6 +142,29 @@ def set_status(job_id: int, status: str, note: str = "") -> None:
             return
         con.execute("UPDATE jobs SET status=?, updated_at=? WHERE id=?", (status, now(), job_id))
         add_event(con, job_id, "status", note, old["status"], status)
+        if status == "applied":
+            record_sent(con, job_id)
+
+
+def update_application(job_id: int, **values: Any) -> None:
+    with connect() as con:
+        _merge_application(con, job_id, values)
+
+
+def _merge_application(con: sqlite3.Connection, job_id: int, values: dict[str, Any]) -> None:
+    row = con.execute("SELECT application FROM jobs WHERE id=?", (job_id,)).fetchone()
+    if row:
+        merged = json.loads(row["application"] or "{}") | values
+        con.execute("UPDATE jobs SET application=? WHERE id=?", (json.dumps(merged), job_id))
+
+
+def record_sent(con: sqlite3.Connection, job_id: int) -> None:
+    """Remember the prepared résumé as the one that was sent."""
+    row = con.execute("SELECT application FROM jobs WHERE id=?", (job_id,)).fetchone()
+    a = json.loads(row["application"] or "{}") if row else {}
+    if a.get("file") and (a.get("file"), a.get("version")) != (a.get("sent_file"), a.get("sent_version")):
+        _merge_application(con, job_id, {"sent_file": a["file"], "sent_version": a["version"], "sent_on": now()[:10]})
+        add_event(con, job_id, "resume", f"Applied with résumé v{a['version']} ({a['file']})")
 
 
 def update_fields(job_id: int, **fields: Any) -> None:
