@@ -134,6 +134,11 @@ No notes, analysis or comments in the résumé itself: those go in the inbox fil
 **Save and upload:**
 - Save the HTML to `resumes/<slug>/<YYYY-MM-DD>-v<N>.html` (`slug` from company and title, lowercase, hyphens; `N`
   one more than the highest existing version in that folder).
+- **Dollar signs:** when Google Docs converts the HTML, it turns text between two `$` signs into an equation if the
+  second `$` has no space before it, and the first amount is lost (`$1.09–$7.68` becomes `7.68`). Write ranges as
+  `$1.09 to $7.68`, even if the master history uses a dash. HTML entities, tags and backslashes don't help. Before
+  uploading, Grep the saved file for `[^\s>$]\$` and reword every hit, unless it is the only `$` in its bullet or
+  paragraph.
 - Drive folder: `driveFolderId` from `state.json`; if missing, create a folder named "Job Scout" with `create_file`
   and save its id.
 - Upload with `create_file`: title `Résumé – <Company> – <Title> – <YYYY-MM-DD>`, `contentMimeType: text/html`,
