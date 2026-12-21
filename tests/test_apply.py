@@ -106,3 +106,19 @@ def test_older_database_gets_the_new_column():
     con.close()
     db.init()
     assert db.job(ingest.add_manual("Acme", "Engineer"))["application"] == {}
+
+
+def test_status_message_says_what_was_recorded(job):
+    assert db.sent_summary(db.job(job)["application"]) == ""
+    apply.prepare(job, 1)
+    db.set_status(job, "applied")
+    assert db.sent_summary(db.job(job)["application"]) == "résumé v1"
+
+
+def test_resume_added_with_an_earlier_application_is_recorded_as_sent():
+    job_id = ingest.add_manual("Acme", "Engineer", applied_on="2026-12-01")
+    v = ingest.attach_resume(job_id, filename="sent.pdf", content=b"%PDF-")
+    db.record_sent_version(job_id, v, "2026-12-01")
+    a = db.job(job_id)["application"]
+    assert (a["sent_version"], a["sent_on"], db.sent_summary(a)) == (1, "2026-12-01", "résumé v1")
+    assert any(e["text"] == "Applied with résumé v1" for e in db.events(job_id))

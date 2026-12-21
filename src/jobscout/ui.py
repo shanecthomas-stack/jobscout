@@ -219,7 +219,7 @@ def open_job(job_id: int, on_change: Callable[[], None] | None = None) -> None:
                         db.set_status(job_id, e.value)
                         mark()
                         timeline.refresh()
-                        ui.notify(f"Moved to {db.LABEL[e.value]}", type="positive")
+                        moved(job_id, e.value, reopen)
                     st.on_value_change(status_changed)
             def reopen() -> None:
                 mark()
@@ -257,6 +257,29 @@ def open_job(job_id: int, on_change: Callable[[], None] | None = None) -> None:
                         timeline_panel(job_id)
                     timeline()
     dlg.open()
+
+
+def moved(job_id: int, status: str, on_done: Callable[[], None]) -> None:
+    """Confirm a status change. For Applied, say what was recorded as sent, and offer Apply if nothing was."""
+    if status != "applied":
+        ui.notify(f"Moved to {db.LABEL[status]}", type="positive", position="bottom")
+        return
+    job = db.job(job_id)
+    sent = db.sent_summary(job["application"]) if job else ""
+    if sent:
+        ui.notify(f"Moved to Applied. Recorded {sent} as sent.", type="positive", position="bottom")
+        return
+    with top_dialog().props("seamless position=bottom") as bar, \
+            ui.card().classes("glass q-pa-md").style("min-width:min(560px,92vw)"):
+        with ui.row().classes("items-center no-wrap gap-3 w-full"):
+            ui.icon("info", color="warning", size="22px")
+            ui.label("Moved to Applied. Nothing was recorded as sent. To keep a record, open Apply and save the résumé "
+                     "you used.").classes("col text-sm")
+            ui.button("Apply", icon="send", on_click=lambda: (bar.close(), apply_dialog(job_id, on_done))) \
+                .props("flat dense").classes("ghost-btn")
+            ui.button(icon="close", on_click=bar.close).props("flat round dense")
+    bar.open()
+    ui.timer(12, bar.close, once=True)
 
 
 def bullet_block(title: str, items: list[str], icon: str, color: str) -> None:
@@ -521,8 +544,9 @@ def apply_dialog(job_id: int, on_done: Callable[[], None]) -> None:
         with ui.row().classes("w-full justify-end"):
             ui.button("Close", on_click=lambda: save_letter() and d.close()).props("flat").classes("ghost-btn")
     d.open()
-    if len(versions) == 1 and not apply.ready_file(job, state["version"]):
-        ui.timer(0.1, get, once=True)       # nothing to choose, so start straight away
+    if len(versions) == 1 and job["status"] in ("new", "shortlisted", "resume_ready") \
+            and not apply.ready_file(job, state["version"]):
+        ui.timer(0.1, get, once=True)       # about to apply and nothing to choose, so start straight away
 
 
 def letter_step(job: dict[str, Any], resume: dict[str, Any], show: Callable[[Path], Any]) -> tuple[Callable[..., bool], Any]:
@@ -771,7 +795,9 @@ def add_job_dialog() -> None:
                 jid = ingest.add_manual(company.value, title.value, url.value or "", loc.value or "", comp.value or "",
                                         desc.value or "", remote.value or "", applied_on.value if applied.value else "")
                 if link or picked["content"]:
-                    ingest.attach_resume(jid, link, picked["name"], picked["content"])
+                    v = ingest.attach_resume(jid, link, picked["name"], picked["content"])
+                    if applied.value and v:
+                        db.record_sent_version(jid, v, applied_on.value)      # the résumé that went with it
             except ValueError as e:
                 ui.notify(str(e), type="warning")
                 return
@@ -890,7 +916,7 @@ def board() -> None:
     def dropped(status: str) -> None:
         if drag["id"] is not None:
             db.set_status(drag["id"], status)
-            ui.notify(f"Moved to {db.LABEL[status]}", type="positive", position="bottom")
+            moved(drag["id"], status, lanes.refresh)
             drag["id"] = None
         lanes.refresh()
 

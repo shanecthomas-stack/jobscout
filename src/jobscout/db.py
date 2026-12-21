@@ -174,6 +174,20 @@ def record_sent(con: sqlite3.Connection, job_id: int) -> None:
     add_event(con, job_id, "resume", "Applied with " + " and ".join(parts))
 
 
+def sent_summary(a: dict[str, Any]) -> str:
+    """What was recorded as sent, in words: 'résumé v2 and a cover letter', or ''."""
+    parts = [f"résumé v{a['sent_version']}"] if a.get("sent_version") else []
+    parts += ["a cover letter"] if a.get("sent_letter") else []
+    return " and ".join(parts)
+
+
+def record_sent_version(job_id: int, version: int, day: str) -> None:
+    """Remember which résumé version went out with an application made outside JobScout."""
+    with connect() as con:
+        merge_application(con, job_id, {"sent_version": version, "sent_on": day, "sent_file": ""})
+        add_event(con, job_id, "resume", f"Applied with résumé v{version}")
+
+
 def update_fields(job_id: int, **fields: Any) -> None:
     if not fields:
         return
