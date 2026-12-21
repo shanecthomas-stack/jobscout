@@ -1377,7 +1377,7 @@ def email_settings(cfg: dict[str, Any]) -> None:
         when = ui.select(mailer.WHEN, value=cfg["email"]["when"], label="Send the results").props("outlined dense").classes("w-72")
         to = ui.input("Send to", value=mailer.address(cfg)).props("outlined dense").classes("w-96")
         ui.label("Needs the Gmail connector. A separate Claude session does the sending, and it can only send JobScout's own "
-                 "email to this address. The search still can't send email.").classes("muted text-sm")
+                 "email to this address.").classes("muted text-sm")
 
         def save() -> bool:
             if not mailer.valid((to.value or "").strip()) and (when.value != "off" or to.value):
