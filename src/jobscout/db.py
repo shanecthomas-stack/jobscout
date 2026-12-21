@@ -215,6 +215,13 @@ def finish_run(run_id: int, status: str, exit_code: int | None, summary: str = "
                     (now(), status, exit_code, summary, run_id))
 
 
+def note_run(run_id: int, text: str) -> None:
+    """Add a line to a finished run's summary."""
+    with connect() as con:
+        con.execute("UPDATE runs SET summary=TRIM(COALESCE(summary, '') || char(10) || char(10) || ?, char(10)) WHERE id=?",
+                    (text, run_id))
+
+
 def write_seen() -> None:
     """Export every tracked key so the skill can skip jobs it has already scored."""
     with connect() as con:

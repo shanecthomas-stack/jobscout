@@ -18,6 +18,7 @@ updated or reinstalled without touching it:
         resumes/                   local HTML copy of every résumé version (for previews)
         Applications/              one folder per job applied to, with the files that were sent
         pdf-cache/                 résumés as downloaded, so a cover letter can be added or removed quickly
+        outbox/                    the results email while it is being sent
         imports/                   work-history imports waiting for review, and backups
         runs/                      log of every run
 """
@@ -51,6 +52,7 @@ RUNS = DATA / "runs"
 IMPORTS = DATA / "imports"
 APPLICATIONS = DATA / "Applications"
 PDFS = DATA / "pdf-cache"
+OUTBOX = DATA / "outbox"
 WORK = DATA / "work"                                   # run scratch space, emptied after every run
 LEGACY_TRACKER = DATA / "tracker.csv"
 

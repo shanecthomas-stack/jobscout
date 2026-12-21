@@ -10,6 +10,7 @@ src/jobscout/
   db.py         SQLite schema and queries (jobs, resumes, events, runs)
   ingest.py     imports skill output (inbox/*.json), the old tracker.csv, and manual jobs
   apply.py      the Apply steps: résumé file per job, Google Docs to PDF, what was sent
+  mailer.py     the results email; mailhook.py is the hook that limits what its session can send
   letters.py    cover letters: the user's own, Claude's drafts, and PDFs
   importer.py   work-history import: draft, review, apply, backups
   runner.py     runs `claude -p "/job-scout ..."` in the background and streams its progress

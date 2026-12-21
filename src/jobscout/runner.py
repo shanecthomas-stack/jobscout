@@ -123,14 +123,14 @@ SENDING_TOOLS = [
 ]
 
 
-def build_command(claude: str, prompt: str, cfg: dict[str, Any]) -> list[str]:
-    """The Claude Code command line for a background run."""
+def build_command(claude: str, prompt: str, cfg: dict[str, Any], gated: str = "") -> list[str]:
+    """The Claude Code command line for a background run. gated: a sending tool that a hook decides on instead."""
     allowed = cfg["allowed_tools"]
     # Built-in tools that aren't listed (Bash, PowerShell, ...) are removed from the run altogether.
     builtin = {t.split("(")[0] for t in allowed if not t.startswith("mcp__")}
     if "Edit" in builtin:
         builtin.add("Write")            # Edit(...) rules also govern Write
-    denied = [t for t in SENDING_TOOLS if t not in allowed]
+    denied = [t for t in SENDING_TOOLS if t not in allowed and t != gated]
     # An explicit permission mode: the user's own default (e.g. plan mode) must not leak into background runs.
     cmd = [claude, "-p", prompt, "--output-format", "stream-json", "--verbose", "--permission-mode", "default",
            "--tools", ",".join(sorted(builtin)), "--allowedTools", ",".join(allowed), "--add-dir", str(paths.DATA)]
@@ -191,6 +191,23 @@ def _execute(run: Run) -> None:
         run.status = "failed"
     summary = (run.result or "")[:4000]
     db.finish_run(run.run_id, run.status, code, summary)
+    if run.status != "cancelled":
+        _email(run, summary, stats)
+
+
+def _email(run: Run, summary: str, stats: dict[str, Any]) -> None:
+    """Email the results of a search, if the user turned that on. Never lets an email problem fail the run."""
+    from . import mailer
+    errors = [text for k, text in run.lines if k == "error"]
+    result = {"status": run.status, "started_at": datetime.fromtimestamp(run.started).isoformat(timespec="seconds"),
+              "finished_at": db.now(), "summary": summary or "\n\n".join(errors)}
+    try:
+        note = mailer.after_run(run.kind, run.prompt, result, stats)
+    except Exception as e:  # noqa: BLE001 - the search is already saved; report whatever went wrong
+        note = f"The results email wasn't sent. {type(e).__name__}: {e}"
+    if note:
+        run.lines.append(("info", note))
+        db.note_run(run.run_id, f"_{note}_")
 
 
 def start(kind: str, prompt: str) -> Run | None:

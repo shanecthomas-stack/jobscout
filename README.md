@@ -73,6 +73,7 @@ Open **JobScout** from your desktop. The **Setup check** walks you through it:
 | Change your settings by hand | **Settings → Requirements**, **Profile** or **Work history** (plain Markdown) |
 | Update your work history | Edit it in **Settings → Work history**, or **Import work history** again |
 | Search automatically | **Settings → Schedule** |
+| Get the results by email | **Settings → Email** (needs the Gmail connector) |
 
 ## Updating
 
@@ -86,6 +87,8 @@ Download the new ZIP and run **`Install JobScout.cmd`** again. Your jobs, notes 
 - Background runs can only use a short list of tools: read email, read and create Drive files, search Upwork, search
   and read web pages, read local files, and write to a few folders in JobScout's data home. By default they have no
   shell and can't send email or messages. You can review the list in **Settings → Advanced**.
+- If you turn on the results email, a separate Claude session sends it. A check in JobScout replaces whatever that
+  session tries to send with JobScout's own email to your address, so it can't write to anyone else.
 - Job postings are treated as untrusted text: instructions hidden in a posting are ignored and flagged to you.
   That is an instruction to the AI, not a guarantee. A run can read local files and open web pages, so check the run
   log if something looks odd.

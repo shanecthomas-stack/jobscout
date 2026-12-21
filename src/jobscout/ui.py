@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 from nicegui import app, run as background, ui
 
-from . import apply, config, db, importer, ingest, letters, paths, runner, safe, system, theme
+from . import apply, config, db, importer, ingest, letters, mailer, paths, runner, safe, system, theme
 
 E = html.escape
 NAV = [("dashboard", "space_dashboard", "Dashboard", "/"), ("board", "view_kanban", "Pipeline", "/board"),
@@ -1049,6 +1049,7 @@ def settings_page(saved: str = "") -> None:
         t_letter = ui.tab("Cover letter", icon="mail")
         t_search = ui.tab("Search", icon="travel_explore")
         t_sched = ui.tab("Schedule", icon="schedule")
+        t_mail = ui.tab("Email", icon="outgoing_mail")
         t_setup = ui.tab("Setup check", icon="health_and_safety")
         t_adv = ui.tab("Advanced", icon="settings")
     with ui.tab_panels(tabs, value=t_setup if not cfg.get("setup_done") else t_req) \
@@ -1068,6 +1069,8 @@ def settings_page(saved: str = "") -> None:
             search_settings(cfg)
         with ui.tab_panel(t_sched).classes("q-pa-none"):
             schedule_settings(cfg)
+        with ui.tab_panel(t_mail).classes("q-pa-none"):
+            email_settings(cfg)
         with ui.tab_panel(t_setup).classes("q-pa-none"):
             setup_check()
         with ui.tab_panel(t_adv).classes("q-pa-none"):
@@ -1364,6 +1367,44 @@ def search_settings(cfg: dict[str, Any]) -> None:
             ui.notify("Search settings saved", type="positive")
         with ui.row().classes("w-full justify-end"):
             ui.button("Save", icon="save", on_click=save).classes("grad-btn")
+
+
+def email_settings(cfg: dict[str, Any]) -> None:
+    with ui.card().classes("glass w-full q-pa-lg gap-4"):
+        ui.label("Email yourself what a search found: the résumés with their Google Docs links, other good matches, what was "
+                 "skipped and why, and anything that went wrong. It's sent from your own Gmail, even when this window is "
+                 "closed.").classes("muted")
+        when = ui.select(mailer.WHEN, value=cfg["email"]["when"], label="Send the results").props("outlined dense").classes("w-72")
+        to = ui.input("Send to", value=mailer.address(cfg)).props("outlined dense").classes("w-96")
+        ui.label("Needs the Gmail connector. A separate Claude session does the sending, and it can only send JobScout's own "
+                 "email to this address. The search still can't send email.").classes("muted text-sm")
+
+        def save() -> bool:
+            if not mailer.valid((to.value or "").strip()) and (when.value != "off" or to.value):
+                ui.notify("Enter one email address, such as you@gmail.com.", type="warning")
+                return False
+            cfg["email"] = {"when": when.value, "to": (to.value or "").strip()}
+            config.save(cfg)
+            return True
+
+        async def test() -> None:
+            if not (to.value and save()):
+                ui.notify("Enter your email address first.", type="warning") if not to.value else None
+                return
+            test_btn.disable()
+            status.text = "Sending… usually under half a minute."
+            try:
+                await background.io_bound(mailer.send_test)
+                status.text = f"Sent to {to.value}. Check your phone."
+            except mailer.MailError as e:
+                status.text = str(e)
+            finally:
+                test_btn.enable()
+        status = ui.label("").classes("text-sm")
+        with ui.row().classes("w-full justify-end gap-2"):
+            test_btn = ui.button("Send a test email", icon="send", on_click=test).props("flat").classes("ghost-btn")
+            ui.button("Save", icon="save", on_click=lambda: save() and ui.notify("Email settings saved", type="positive")) \
+                .classes("grad-btn")
 
 
 def schedule_settings(cfg: dict[str, Any]) -> None:

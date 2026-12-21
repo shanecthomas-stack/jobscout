@@ -127,12 +127,15 @@ def attach_resume(job_id: int, link: str = "", filename: str = "", content: byte
     return v
 
 
-def import_payload(data: dict[str, Any]) -> dict[str, int]:
-    stats = {"new": 0, "updated": 0, "resumes": 0}
+def import_payload(data: dict[str, Any]) -> dict[str, Any]:
+    errors = (data.get("run") or {}).get("errors") or []
+    stats: dict[str, Any] = {"new": 0, "updated": 0, "resumes": 0, "job_ids": [],
+                             "problems": [str(e) for e in (errors if isinstance(errors, list) else [errors])]}
     with db.connect() as con:
         for j in data.get("jobs", []):
             job_id, created = upsert(j, con)
             stats["new" if created else "updated"] += 1
+            stats["job_ids"].append(job_id)
             letter = letters.clean(j.get("cover_letter"))
             if 0 < len(letter) <= letters.MAX_CHARS and not db.application(con, job_id).get("letter_ai"):
                 db.merge_application(con, job_id, {"letter_ai": letter})      # never replaces one that exists
@@ -143,9 +146,9 @@ def import_payload(data: dict[str, Any]) -> dict[str, int]:
     return stats
 
 
-def import_inbox() -> dict[str, int]:
+def import_inbox() -> dict[str, Any]:
     """Import every pending inbox file, then move it to inbox/processed."""
-    total = {"files": 0, "new": 0, "updated": 0, "resumes": 0, "errors": 0}
+    total: dict[str, Any] = {"files": 0, "new": 0, "updated": 0, "resumes": 0, "errors": 0, "job_ids": [], "problems": []}
     for f in sorted(paths.INBOX.glob("*.json")):
         try:
             stats = import_payload(json.loads(f.read_text(encoding="utf-8")))
