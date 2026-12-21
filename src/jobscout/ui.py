@@ -4,9 +4,10 @@ from __future__ import annotations
 import html
 import os
 import subprocess
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import quote
 
 from nicegui import app, ui
 
@@ -33,7 +34,16 @@ def resume_src(html_path: str) -> str:
             return ""
     else:
         p = Path(*[x for x in p.parts if x != "resumes"]) if p.parts and p.parts[0] == "resumes" else p
-    return "/resume-files/" + p.as_posix()
+    return "/resume-files/" + quote(p.as_posix())
+
+
+def resume_file(html_path: str) -> Path | None:
+    """The local résumé file, if it exists, is inside the résumé folder and is a document type."""
+    if not html_path:
+        return None
+    p = (paths.DATA / html_path).resolve()
+    ok = p.is_relative_to(paths.RESUMES.resolve()) and p.suffix.lower() in ingest.RESUME_TYPES and p.is_file()
+    return p if ok else None
 
 
 def open_path(p: Path | str) -> None:
@@ -62,6 +72,8 @@ def chips(job: dict[str, Any]) -> str:
     flags = job.get("fit", {}).get("flags") or []
     if any("partial" in f.lower() for f in flags):
         out.append('<span class="chip warn">partial info</span>')
+    if job.get("applied_at"):
+        out.append(f'<span class="chip">applied {E(fmt_date(job["applied_at"][:10]))}</span>')
     if job.get("resume_count"):
         out.append(f'<span class="chip">📄 v{job["resume_count"]}</span>')
     return " ".join(out)
@@ -137,6 +149,7 @@ def run_buttons() -> None:
 
 def page_timer(refreshers: list[Callable[[], None]]) -> None:
     """Refresh live bits while a run is going, and once more when it finishes."""
+    ui.context.client.page_refreshers = refreshers
     state = {"was_active": False}
 
     def tick() -> None:
@@ -149,6 +162,18 @@ def page_timer(refreshers: list[Callable[[], None]]) -> None:
                     f()
         state["was_active"] = active
     ui.timer(1.5, tick)
+
+
+def refresh_page() -> None:
+    """Redraw the current page's job lists (after adding a job, for example)."""
+    for f in getattr(ui.context.client, "page_refreshers", []):
+        f()
+
+
+def top_dialog() -> ui.dialog:
+    """A dialog attached to the page itself. One created inside another dialog disappears when that one closes."""
+    with ui.context.client.content:
+        return ui.dialog()
 
 
 # ───────────────────────────── job detail panel ─────────────────────────────
@@ -165,8 +190,9 @@ def open_job(job_id: int, on_change: Callable[[], None] | None = None) -> None:
     def closed() -> None:
         if changed["v"] and on_change:
             on_change()
+        dlg.delete()
 
-    with ui.dialog().props("position=right full-height") as dlg, ui.card().classes("detail q-pa-none"):
+    with top_dialog().props("position=right full-height") as dlg, ui.card().classes("detail q-pa-none"):
         dlg.on("hide", lambda: closed())
         with ui.column().classes("w-full q-pa-lg gap-3"):
             with ui.row().classes("w-full items-start no-wrap gap-4"):
@@ -193,10 +219,17 @@ def open_job(job_id: int, on_change: Callable[[], None] | None = None) -> None:
                     ui.button("Open posting", icon="open_in_new",
                               on_click=lambda: safe.open_link(job["url"])).props("flat").classes("ghost-btn")
                 if job.get("resume_url"):
-                    ui.button("Open résumé in Google Docs", icon="description",
+                    ui.button("Open résumé", icon="description",
                               on_click=lambda: safe.open_link(job["resume_url"])).props("flat").classes("ghost-btn")
                 ui.button("Build résumé" if not job.get("resume_count") else "Rebuild résumé", icon="auto_awesome",
                           on_click=lambda: build_dialog(job)).classes("grad-btn")
+
+                def attached() -> None:
+                    mark()
+                    dlg.close()
+                    open_job(job_id, on_change)
+                ui.button("Add my own résumé", icon="attach_file", on_click=lambda: attach_dialog(job, attached)) \
+                    .props("flat").classes("ghost-btn")
 
             with ui.tabs().classes("w-full").props("align=left inline-label no-caps active-color=white indicator-color=primary") as tabs:
                 t_over = ui.tab("Overview", icon="insights")
@@ -258,7 +291,7 @@ def resume_panel(job: dict[str, Any]) -> None:
         with ui.column().classes("w-full items-center q-pa-xl gap-2"):
             ui.icon("description", size="48px").classes("muted")
             ui.label("No résumé for this job yet.").classes("text-lg")
-            ui.label("Use Build résumé to have Claude tailor one from your master history.").classes("muted")
+            ui.label("Build one with Claude from your master history, or add one you already have.").classes("muted")
         return
     sel = {"v": versions[0]}
 
@@ -272,16 +305,23 @@ def resume_panel(job: dict[str, Any]) -> None:
                 ui.html(f'<span class="chip acc">“{E(v["instructions"][:80])}”</span>')
             ui.space()
             if v.get("drive_url"):
-                ui.button("Google Docs", icon="open_in_new",
+                ui.button("Google Docs" if "docs.google.com" in v["drive_url"] else "Open link", icon="open_in_new",
                           on_click=lambda: safe.open_link(v["drive_url"])).props("flat dense").classes("ghost-btn")
-        src = resume_src(v.get("html_path", ""))
-        if src:
+        file = resume_file(v.get("html_path") or "")
+        kind = file.suffix.lower() if file else ""
+        if file:
+            ui.button("Open file", icon="description", on_click=lambda: open_path(file)).props("flat dense").classes("ghost-btn")
+        src = resume_src(v.get("html_path") or "")
+        if kind == ".pdf":      # the browser's own PDF viewer doesn't work inside a sandboxed frame
+            ui.html(f'<iframe class="preview-frame q-mt-sm" src="{E(src)}"></iframe>').classes("w-full")
+        elif kind in (".html", ".htm", ".txt"):
             ui.html(f'<iframe sandbox class="preview-frame q-mt-sm" src="{E(src)}"></iframe>').classes("w-full")
         else:
             with ui.card().classes("glass w-full q-pa-lg q-mt-sm items-center"):
-                ui.label("No local preview for this version (it was built before previews existed).").classes("muted")
+                ui.label(f"No preview for {kind[1:].upper()} files. Use Open file to see it." if file
+                         else "No local preview for this version.").classes("muted")
                 if v.get("drive_url"):
-                    ui.button("Open in Google Docs", on_click=lambda: safe.open_link(v["drive_url"])) \
+                    ui.button("Open link", on_click=lambda: safe.open_link(v["drive_url"])) \
                         .classes("grad-btn")
 
     if len(versions) > 1:
@@ -343,7 +383,7 @@ def timeline_panel(job_id: int) -> None:
 
 
 def build_dialog(job: dict[str, Any]) -> None:
-    with ui.dialog() as d, ui.card().classes("glass q-pa-lg").style("width:620px;max-width:90vw"):
+    with top_dialog() as d, ui.card().classes("glass q-pa-lg").style("width:620px;max-width:90vw"):
         ui.label("Build a tailored résumé").classes("h-title text-xl")
         ui.label(f"{job.get('company')} – {job.get('title')}").classes("muted")
         desc = ui.textarea("Job description (optional)", value=job.get("description") or "",
@@ -371,10 +411,62 @@ def build_dialog(job: dict[str, Any]) -> None:
     d.open()
 
 
+def resume_picker() -> dict[str, Any]:
+    """Link and file inputs for a résumé the user already has. The returned dict holds what they chose."""
+    picked: dict[str, Any] = {"name": "", "content": b""}
+    picked["link"] = ui.input("Link to the résumé (e.g. Google Docs)").props("outlined dense").classes("w-full")
+
+    def uploaded(e) -> None:
+        picked.update(name=e.name, content=e.content.read())
+    ui.upload(label="Or choose a file (PDF, Word, text)", auto_upload=True, max_files=1, max_file_size=15_000_000,
+              on_upload=uploaded,
+              on_rejected=lambda: ui.notify("Use one PDF, Word, ODT, RTF, text or HTML file under 15 MB.", type="warning")) \
+        .props(f'flat bordered accept="{",".join(ingest.RESUME_TYPES)}"').classes("w-full") \
+        .on("removed", lambda: picked.update(name="", content=b""))
+    return picked
+
+
+def picked_link(picked: dict[str, Any]) -> str | None:
+    """The link the user typed ('' if none), or None after warning that it isn't a web address."""
+    link = (picked["link"].value or "").strip()
+    if link and not safe.is_web_link(link):
+        ui.notify("The résumé link needs to start with https:// or http://.", type="warning")
+        return None
+    return link
+
+
+def attach_dialog(job: dict[str, Any], on_done: Callable[[], None]) -> None:
+    with top_dialog() as d, ui.card().classes("glass q-pa-lg").style("width:560px;max-width:90vw"):
+        ui.label("Add my own résumé").classes("h-title text-xl")
+        ui.label(f"{job.get('company')} – {job.get('title')}").classes("muted")
+        picked = resume_picker()
+        ui.label("A file is copied into JobScout's data folder on this PC.").classes("muted text-xs")
+
+        def go() -> None:
+            link = picked_link(picked)
+            if link is None:
+                return
+            try:
+                v = ingest.attach_resume(job["id"], link, picked["name"], picked["content"])
+            except ValueError as e:
+                ui.notify(str(e), type="warning")
+                return
+            if v is None:
+                ui.notify("That résumé link is already on this job.", type="warning")
+                return
+            ui.notify(f"Résumé added as version {v}.", type="positive")
+            d.close()
+            on_done()
+        with ui.row().classes("w-full justify-end gap-2 q-mt-md"):
+            ui.button("Cancel", on_click=d.close).props("flat").classes("ghost-btn")
+            ui.button("Add résumé", icon="attach_file", on_click=go).classes("grad-btn")
+    d.open()
+
+
 def add_job_dialog() -> None:
-    with ui.dialog() as d, ui.card().classes("glass q-pa-lg").style("width:640px;max-width:92vw"):
+    with top_dialog() as d, ui.card().classes("glass q-pa-lg").style("width:640px;max-width:92vw"):
         ui.label("Add a job").classes("h-title text-xl")
-        ui.label("Found something yourself? Track it here, then build a résumé for it.").classes("muted")
+        ui.label("Found something yourself, or already applied? Track it here.").classes("muted")
         with ui.row().classes("w-full no-wrap gap-3 q-mt-md"):
             company = ui.input("Company").props("outlined dense").classes("col")
             title = ui.input("Title").props("outlined dense").classes("col")
@@ -385,19 +477,39 @@ def add_job_dialog() -> None:
             comp = ui.input("Pay").props("outlined dense").classes("col")
         desc = ui.textarea("Job description", placeholder="Paste the posting text").props("outlined autogrow "
                                                                                            "input-style='max-height:240px'").classes("w-full")
+        with ui.row().classes("w-full items-center gap-4"):
+            applied = ui.switch("I already applied")
+            today = date.today().isoformat()
+            applied_on = ui.input("Date applied", value=today).props(f'outlined dense type=date max={today} input-style="color-scheme:dark"') \
+                .classes("w-44").bind_visibility_from(applied, "value")
+        with ui.expansion("Add a résumé I already have (optional)", icon="attach_file").classes("w-full"):
+            picked = resume_picker()
 
         def save(build: bool) -> None:
             if not (company.value and title.value):
                 ui.notify("Company and title are required.", type="warning")
                 return
-            jid = ingest.add_manual(company.value, title.value, url.value or "", loc.value or "", comp.value or "",
-                                    desc.value or "", remote.value or "")
+            link = picked_link(picked)
+            if link is None:
+                return
+            if applied.value and not applied_on.value:
+                ui.notify("Enter the date you applied.", type="warning")
+                return
+            try:
+                jid = ingest.add_manual(company.value, title.value, url.value or "", loc.value or "", comp.value or "",
+                                        desc.value or "", remote.value or "", applied_on.value if applied.value else "")
+                if link or picked["content"]:
+                    ingest.attach_resume(jid, link, picked["name"], picked["content"])
+            except ValueError as e:
+                ui.notify(str(e), type="warning")
+                return
             d.close()
-            ui.notify("Job added to Shortlisted.", type="positive")
+            refresh_page()
+            ui.notify(f"Job added to {db.LABEL[db.job(jid)['status']]}.", type="positive")
             if build:
                 build_dialog(db.job(jid))
             else:
-                open_job(jid)
+                open_job(jid, refresh_page)
         with ui.row().classes("w-full justify-end gap-2 q-mt-md"):
             ui.button("Cancel", on_click=d.close).props("flat").classes("ghost-btn")
             ui.button("Add", on_click=lambda: save(False)).props("flat").classes("ghost-btn")

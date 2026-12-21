@@ -101,7 +101,9 @@ def jobs(where: str = "1=1", args: tuple = ()) -> list[dict[str, Any]]:
     with connect() as con:
         rows = con.execute(
             f"""SELECT j.*, (SELECT drive_url FROM resumes r WHERE r.job_id=j.id ORDER BY version DESC LIMIT 1) AS resume_url,
-                       (SELECT COUNT(*) FROM resumes r WHERE r.job_id=j.id) AS resume_count
+                       (SELECT COUNT(*) FROM resumes r WHERE r.job_id=j.id) AS resume_count,
+                       (SELECT MIN(at) FROM events e WHERE e.job_id=j.id AND e.to_status='applied'
+                            AND e.kind IN ('status', 'applied')) AS applied_at
                 FROM jobs j WHERE {where} ORDER BY COALESCE(score,0) DESC, first_seen DESC""", args).fetchall()
     return [job_dict(r) for r in rows]
 
@@ -124,9 +126,9 @@ def events(job_id: int) -> list[dict[str, Any]]:
 
 
 def add_event(con: sqlite3.Connection, job_id: int, kind: str, text: str = "",
-              from_status: str | None = None, to_status: str | None = None) -> None:
+              from_status: str | None = None, to_status: str | None = None, at: str | None = None) -> None:
     con.execute("INSERT INTO events(job_id, at, kind, from_status, to_status, text) VALUES (?,?,?,?,?,?)",
-                (job_id, now(), kind, from_status, to_status, text))
+                (job_id, at or now(), kind, from_status, to_status, text))
 
 
 def set_status(job_id: int, status: str, note: str = "") -> None:

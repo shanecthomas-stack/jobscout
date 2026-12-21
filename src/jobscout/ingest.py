@@ -20,13 +20,17 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import re
 import shutil
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 from . import db, paths
 
 STATUS_FOR_DECISION = {"tailored": "resume_ready", "skip": "skipped"}
+# File types accepted for a résumé the user adds. Nothing here can run as a program.
+RESUME_TYPES = (".pdf", ".docx", ".doc", ".odt", ".rtf", ".txt", ".md", ".html", ".htm")
 FIT_KEYS = ("why", "gaps", "talking_points", "flags")
 
 
@@ -80,14 +84,46 @@ def add_resume(con, job_id: int, drive_url: str, html_file: str, instructions: s
             if html_file and not old["html_path"]:
                 con.execute("UPDATE resumes SET html_path=? WHERE id=?", (html_file, old["id"]))
             return
-    v = con.execute("SELECT COALESCE(MAX(version),0)+1 FROM resumes WHERE job_id=?", (job_id,)).fetchone()[0]
+    v = _next_version(con, job_id)
+    _insert_resume(con, job_id, v, drive_url, html_file, instructions,
+                   f"Résumé v{v} built" + (f": {instructions}" if instructions else ""))
+
+
+def _next_version(con, job_id: int) -> int:
+    return con.execute("SELECT COALESCE(MAX(version),0)+1 FROM resumes WHERE job_id=?", (job_id,)).fetchone()[0]
+
+
+def _insert_resume(con, job_id: int, v: int, drive_url: str, html_file: str, instructions: str, event: str) -> None:
     con.execute("INSERT INTO resumes(job_id, version, created_at, drive_url, html_path, instructions) VALUES (?,?,?,?,?,?)",
                 (job_id, v, db.now(), drive_url, html_file, instructions))
-    db.add_event(con, job_id, "resume", f"Résumé v{v} built" + (f": {instructions}" if instructions else ""))
+    db.add_event(con, job_id, "resume", event)
     st = con.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()["status"]
     if st in ("new", "shortlisted"):
         con.execute("UPDATE jobs SET status='resume_ready' WHERE id=?", (job_id,))
         db.add_event(con, job_id, "status", "", st, "resume_ready")
+
+
+def attach_resume(job_id: int, link: str = "", filename: str = "", content: bytes = b"") -> int | None:
+    """Add a résumé the user already has, as a link, a file or both. Returns the new version, or None if that link
+    is already on the job. The file is copied into the data home, so the original can be moved or deleted."""
+    link, name = link.strip(), Path(filename.replace("\\", "/")).name
+    if not (link or content):
+        raise ValueError("Add a link or choose a file.")
+    if content and Path(name).suffix.lower() not in RESUME_TYPES:
+        raise ValueError("That file type isn't supported. Use PDF, Word, ODT, RTF, text or HTML.")
+    with db.connect() as con:
+        if not content and con.execute("SELECT 1 FROM resumes WHERE job_id=? AND drive_url=?", (job_id, link)).fetchone():
+            return None
+        v = _next_version(con, job_id)
+        rel = ""
+        if content:
+            stem = re.sub(r"[^\w .()-]", "_", Path(name).stem).strip(" .")[:80] or "resume"
+            rel = f"resumes/added/job-{job_id}/v{v}/{stem}{Path(name).suffix.lower()}"
+            dest = paths.DATA / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(content)
+        _insert_resume(con, job_id, v, link, rel, "", f"Résumé v{v} added: {name if content else link}")
+    return v
 
 
 def import_payload(data: dict[str, Any]) -> dict[str, int]:
@@ -149,12 +185,20 @@ def import_legacy_tracker(path: Path = paths.LEGACY_TRACKER) -> int:
 
 
 def add_manual(company: str, title: str, url: str = "", location: str = "", comp: str = "",
-               description: str = "", remote: str = "") -> int:
+               description: str = "", remote: str = "", applied_on: str = "") -> int:
+    """Track a job the user found. applied_on (YYYY-MM-DD) puts it straight into Applied with that date."""
+    if applied_on and date.fromisoformat(applied_on) > date.today():
+        raise ValueError("The applied date can't be in the future.")
     base = url or f"{company}|{title}|{location}"
     key = "manual-" + hashlib.sha1(base.lower().encode()).hexdigest()[:12]
     with db.connect() as con:
         job_id, _ = upsert({"key": key, "source": "manual", "company": company, "title": title, "url": url,
                             "location": location, "comp": comp, "description": description, "remote": remote,
-                            "decision": "", "status": "shortlisted"}, con)
+                            "decision": "", "status": "applied" if applied_on else "shortlisted"}, con)
+        if applied_on:
+            con.execute("DELETE FROM events WHERE job_id=? AND kind='applied'", (job_id,))   # same job added again
+            con.execute("UPDATE jobs SET status='applied' WHERE id=? AND status IN ('new', 'shortlisted', 'resume_ready')",
+                        (job_id,))
+            db.add_event(con, job_id, "applied", "Applied", None, "applied", at=applied_on)
     db.write_seen()
     return job_id

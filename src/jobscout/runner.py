@@ -42,13 +42,14 @@ def scan_prompt(cfg: dict[str, Any], dry_run: bool = False) -> str:
 
 def build_request(job: dict[str, Any], instructions: str) -> Path:
     """Write a résumé build request for one job; the skill picks it up with --build <file>."""
-    prev = db.resumes(job["id"])
+    # Only HTML versions can be a starting point; a PDF or Word file the user added can't.
+    prev = [r["html_path"] for r in db.resumes(job["id"]) if (r.get("html_path") or "").lower().endswith((".html", ".htm"))]
     req = {
         "job": {k: job.get(k) for k in ("key", "source", "company", "title", "location", "remote", "comp", "url",
                                          "score", "description", "notes")},
         "fit": job.get("fit", {}),
         "instructions": instructions.strip(),
-        "previous_resume_html": prev[0]["html_path"] if prev and prev[0].get("html_path") else "",
+        "previous_resume_html": prev[0] if prev else "",
         "requested_at": db.now(),
     }
     p = paths.REQUESTS / f"build-{datetime.now():%Y%m%d-%H%M%S}-{job['id']}.json"

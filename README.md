@@ -65,6 +65,8 @@ Open **JobScout** from your desktop. The **Setup check** walks you through it:
 | See everything about a job | Click it anywhere: overview, résumé preview, notes, timeline |
 | Get a different résumé | Job panel → **Rebuild résumé**, and tell Claude what to change |
 | Track a job you found yourself | **Add job** (top right), paste the description, build a résumé |
+| Track a job you already applied for | **Add job**, turn on **I already applied**, set the date, and add the résumé you used |
+| Use a résumé you already have | Job panel → **Add my own résumé**, then a link or a file |
 | Search automatically | **Settings → Schedule** |
 
 ## Updating

@@ -1,6 +1,9 @@
 import json
+from datetime import date, timedelta
 
-from jobscout import db, ingest, paths
+import pytest
+
+from jobscout import db, ingest, paths, runner, ui
 
 JOB = {"key": "acme|engineer|remote", "source": "linkedin", "company": "Acme", "title": "Engineer", "score": 82,
        "decision": "tailored", "why": ["Python"],
@@ -47,3 +50,59 @@ def test_status_change_is_recorded_on_the_timeline():
     db.set_status(job_id, "applied")
     latest = db.events(job_id)[0]
     assert (latest["from_status"], latest["to_status"]) == ("shortlisted", "applied")
+
+
+def test_job_already_applied_for_goes_to_applied_with_its_date():
+    job_id = ingest.add_manual("Acme", "Engineer", applied_on="2026-01-15")
+    job = db.job(job_id)
+    assert (job["status"], job["applied_at"]) == ("applied", "2026-01-15")
+    # Adding a job that is already tracked updates it instead of duplicating it.
+    assert ingest.add_manual("Acme", "Engineer", applied_on="2026-01-12") == job_id
+    assert db.job(job_id)["applied_at"] == "2026-01-12"
+
+
+def test_future_applied_date_is_rejected():
+    with pytest.raises(ValueError, match="future"):
+        ingest.add_manual("Acme", "Engineer", applied_on=(date.today() + timedelta(days=1)).isoformat())
+    assert db.jobs() == []
+
+
+def test_attached_file_is_copied_and_keeps_applied_status():
+    job_id = ingest.add_manual("Acme", "Engineer", applied_on="2026-01-15")
+    assert ingest.attach_resume(job_id, filename="C:\\cv\\Jo Lee #1.pdf", content=b"%PDF-1.4") == 1
+    r = db.resumes(job_id)[0]
+    assert (paths.DATA / r["html_path"]).read_bytes() == b"%PDF-1.4"
+    assert ui.resume_file(r["html_path"]).name == "Jo Lee _1.pdf"
+    assert db.job(job_id)["status"] == "applied"
+
+
+def test_attached_link_marks_resume_ready_and_is_not_duplicated():
+    job_id = ingest.add_manual("Acme", "Engineer")
+    link = "https://docs.google.com/document/d/x"
+    assert ingest.attach_resume(job_id, link) == 1
+    assert ingest.attach_resume(job_id, link) is None
+    job = db.job(job_id)
+    assert (job["status"], job["resume_url"], job["resume_count"]) == ("resume_ready", link, 1)
+
+
+def test_attach_works_on_a_job_found_by_a_run():
+    drop("a.json", {"jobs": [JOB]})
+    ingest.import_inbox()
+    job = db.jobs()[0]
+    assert ingest.attach_resume(job["id"], filename="mine.docx", content=b"x") == 2
+    # A rebuild still starts from the last HTML version, not the Word file.
+    req = json.loads(runner.build_request(job, "").read_text(encoding="utf-8"))
+    assert req["previous_resume_html"] == "resumes/acme/v1.html"
+
+
+@pytest.mark.parametrize("name", ["run.exe", "x.pdf.cmd", "noextension"])
+def test_other_file_types_are_rejected(name):
+    job_id = ingest.add_manual("Acme", "Engineer")
+    with pytest.raises(ValueError, match="file type"):
+        ingest.attach_resume(job_id, filename=name, content=b"x")
+
+
+def test_only_documents_in_the_resume_folder_open():
+    paths.SETTINGS.write_text("{}")
+    assert ui.resume_file("resumes/../settings.json") is None
+    assert ui.resume_file("C:/Windows/notepad.exe") is None
