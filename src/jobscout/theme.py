@@ -71,6 +71,14 @@ body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-even
 .jcard { padding: 12px 12px 10px; margin-bottom: 10px; border-radius: 14px; cursor: grab; background: rgba(23,30,46,.9);
   border: 1px solid var(--line); transition: transform .12s ease, border-color .12s, box-shadow .12s; }
 .jcard:hover { transform: translateY(-2px); border-color: rgba(124,92,255,.5); box-shadow: 0 10px 24px rgba(0,0,0,.35); }
+.jcard.unseen { border-color: rgba(124,92,255,.75); box-shadow: 0 0 0 1px rgba(124,92,255,.35), 0 0 18px rgba(124,92,255,.22); }
+.jcard.unseen.fresh-resume { border-color: rgba(52,211,153,.8);
+  box-shadow: 0 0 0 1px rgba(52,211,153,.35), 0 0 18px rgba(52,211,153,.2); }
+.new-pill { font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; padding: 1px 7px;
+  border-radius: 99px; background: rgba(124,92,255,.25); color: #ddd6fe; white-space: nowrap; }
+.fresh-resume .new-pill { background: rgba(52,211,153,.22); color: #bbf7d0; }
+.chip.src { display: inline-flex; align-items: center; gap: 5px; }
+.chip.src i { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
 .jcard .co { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .05em; }
 .jcard .ti { font-weight: 600; line-height: 1.3; margin-top: 2px; }
 .chip { font-size: 11px; padding: 2px 8px; border-radius: 99px; background: rgba(148,163,184,.1); color: #cbd5e1;

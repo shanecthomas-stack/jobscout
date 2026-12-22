@@ -120,3 +120,33 @@ def test_settings_from_before_indeed_get_its_tools_and_keep_the_users_own():
     removed = [t for t in config.DEFAULT_TOOLS if "get_job_details" not in t]
     paths.SETTINGS.write_text(json.dumps({"allowed_tools": removed, "tools_version": 3}), encoding="utf-8")
     assert "mcp__claude_ai_Indeed__get_job_details" not in config.load()["allowed_tools"]   # a removal sticks
+
+
+def test_new_jobs_and_new_resumes_stay_highlighted_until_opened():
+    drop("a.json", {"jobs": [JOB]})
+    ingest.import_inbox()
+    job_id = db.jobs()[0]["id"]
+    assert db.job(job_id)["opened_at"] == ""
+    assert db.mark_opened(job_id) is True and db.mark_opened(job_id) is False
+    drop("b.json", {"jobs": [JOB | {"resume": {"drive_url": "https://docs.google.com/document/d/y"}}]})
+    ingest.import_inbox()
+    assert db.job(job_id)["opened_at"] == ""                              # a new résumé is news again
+    db.mark_all_opened()
+    assert db.job(job_id)["opened_at"]
+
+
+def test_upgrading_highlights_only_the_last_days_resumes():
+    import sqlite3
+    old, recent, plain = (ingest.add_manual(c, "Engineer") for c in ("Old", "Recent", "Plain"))
+    for j in (old, recent):
+        ingest.attach_resume(j, f"https://docs.google.com/document/d/{j}")
+    with sqlite3.connect(paths.DB) as con:
+        con.execute("UPDATE jobs SET first_seen='2026-01-01' WHERE id=?", (old,))
+        con.execute("ALTER TABLE jobs DROP COLUMN opened_at")
+    db.init()
+    assert db.job(recent)["opened_at"] == "" and db.job(old)["opened_at"] and db.job(plain)["opened_at"]
+
+
+def test_source_names():
+    assert [db.source_label(s) for s in ("linkedin", "upwork", "indeed", "manual", "ladders", "")] == \
+        ["LinkedIn", "Upwork", "Indeed", "Added by you", "Ladders", ""]

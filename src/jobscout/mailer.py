@@ -188,7 +188,7 @@ def _line(j: dict[str, Any]) -> str:
 
 def _card(j: dict[str, Any]) -> str:
     fit = j.get("fit") or {}
-    details = " · ".join(E(str(x)) for x in (j.get("comp"), j.get("location"), j.get("remote"), j.get("source")) if x)
+    details = " · ".join(E(str(x)) for x in (j.get("comp"), j.get("location"), j.get("remote"), db.source_label(j.get("source"))) if x)
     score = f"<b style='color:#059669'>{j['score']}</b> · " if j.get("score") is not None else ""
     links = " &nbsp;|&nbsp; ".join(x for x in (_link(j.get("resume_url"), "Open résumé in Google Docs"),
                                                _link(j.get("url"), "Open posting")) if x)

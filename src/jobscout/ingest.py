@@ -88,6 +88,7 @@ def add_resume(con, job_id: int, drive_url: str, html_file: str, instructions: s
     v = _next_version(con, job_id)
     _insert_resume(con, job_id, v, drive_url, html_file, instructions,
                    f"Résumé v{v} built" + (f": {instructions}" if instructions else ""))
+    con.execute("UPDATE jobs SET opened_at='' WHERE id=?", (job_id,))      # highlight it until the user looks
 
 
 def _next_version(con, job_id: int) -> int:

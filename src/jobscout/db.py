@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Iterator
 
 from . import paths
@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     notes TEXT DEFAULT '',            -- the user's own markdown notes
     starred INTEGER DEFAULT 0,
     next_step TEXT DEFAULT '', next_date TEXT DEFAULT '',
-    application TEXT DEFAULT '{}'     -- JSON, see apply.py
+    application TEXT DEFAULT '{}',    -- JSON, see apply.py
+    opened_at TEXT DEFAULT ''         -- when the user last opened it; '' = new to them (highlighted)
 );
 CREATE TABLE IF NOT EXISTS resumes (
     id INTEGER PRIMARY KEY,
@@ -86,6 +87,11 @@ def init() -> None:
         con.executescript(SCHEMA)
         if "application" not in {r["name"] for r in con.execute("PRAGMA table_info(jobs)")}:      # added after 0.1.0
             con.execute("ALTER TABLE jobs ADD COLUMN application TEXT DEFAULT '{}'")
+        if "opened_at" not in {r["name"] for r in con.execute("PRAGMA table_info(jobs)")}:        # added in 0.3
+            con.execute("ALTER TABLE jobs ADD COLUMN opened_at TEXT DEFAULT ''")
+            # Only the last day's résumés start out highlighted, not everything found before this version.
+            con.execute("UPDATE jobs SET opened_at=? WHERE NOT (status='resume_ready' AND COALESCE(first_seen, '') >= ?)",
+                        (now(), (date.today() - timedelta(days=1)).isoformat()))
         # A run still marked "running" from an earlier session was interrupted (app closed or PC restarted).
         con.execute("UPDATE runs SET status='interrupted', finished_at=COALESCE(finished_at, ?) WHERE status='running'",
                     (now(),))
@@ -234,6 +240,27 @@ def note_run(run_id: int, text: str) -> None:
     with connect() as con:
         con.execute("UPDATE runs SET summary=TRIM(COALESCE(summary, '') || char(10) || char(10) || ?, char(10)) WHERE id=?",
                     (text, run_id))
+
+
+def mark_opened(job_id: int) -> bool:
+    """Record that the user opened a job. Returns whether it was new to them."""
+    with connect() as con:
+        return con.execute("UPDATE jobs SET opened_at=? WHERE id=? AND COALESCE(opened_at, '')=''",
+                           (now(), job_id)).rowcount > 0
+
+
+def mark_all_opened() -> None:
+    with connect() as con:
+        con.execute("UPDATE jobs SET opened_at=? WHERE COALESCE(opened_at, '')=''", (now(),))
+
+
+SOURCE_LABEL = {"linkedin": "LinkedIn", "upwork": "Upwork", "indeed": "Indeed", "glassdoor": "Glassdoor", "dice": "Dice",
+                "wellfound": "Wellfound", "manual": "Added by you"}
+
+
+def source_label(source: str | None) -> str:
+    s = (source or "").strip()
+    return SOURCE_LABEL.get(s.lower(), s[:1].upper() + s[1:])
 
 
 def write_seen() -> None:

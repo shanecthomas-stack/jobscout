@@ -65,8 +65,14 @@ def fmt_date(s: str | None) -> str:
         return s
 
 
+SOURCE_COLOR = {"linkedin": "#3b82f6", "upwork": "#22c55e", "indeed": "#f59e0b", "manual": "#a78bfa"}
+
+
 def chips(job: dict[str, Any]) -> str:
     out = []
+    if job.get("source"):
+        color = SOURCE_COLOR.get(job["source"].lower(), "#94a3b8")
+        out.append(f'<span class="chip src"><i style="background:{color}"></i>{E(db.source_label(job["source"]))}</span>')
     if job.get("remote"):
         out.append(f'<span class="chip acc">{E(job["remote"])}</span>')
     if job.get("comp"):
@@ -190,7 +196,7 @@ def open_job(job_id: int, on_change: Callable[[], None] | None = None) -> None:
     job = db.job(job_id)
     if not job:
         return
-    changed = {"v": False}
+    changed = {"v": db.mark_opened(job_id)}       # so the board drops its highlight
     versions = db.resumes(job_id)
     sel: dict[str, Any] = {"v": versions[0] if versions else None}      # the version the Résumé tab shows
 
@@ -212,7 +218,7 @@ def open_job(job_id: int, on_change: Callable[[], None] | None = None) -> None:
                     ui.label(job.get("title") or "").classes("h-title text-2xl")
                     ui.html(f'<div class="q-mt-xs" style="display:flex;gap:6px;flex-wrap:wrap">'
                             f'<span class="chip">{E(job.get("location") or "Location unknown")}</span>'
-                            f'<span class="chip">{E(job.get("source") or "")}</span>{chips(job)}</div>')
+                            f'{chips(job)}</div>')
                 with ui.column().classes("items-end gap-2"):
                     ui.button(icon="close", on_click=dlg.close).props("flat round dense")
                     st = ui.select({s: l for s, l, _ in db.STATUSES}, value=job["status"], label="Status") \
@@ -969,10 +975,16 @@ def board() -> None:
                     ui.html(f'<div class="lane-head"><span class="lane-dot" style="background:{db.COLOR[s]};color:{db.COLOR[s]}">'
                             f'</span>{db.LABEL[s]}<span class="lane-count">{len(items)}</span></div>')
                     for j in items:
-                        card = ui.element("div").classes("jcard").props("draggable=true")
+                        new = not j.get("opened_at")
+                        fresh = new and bool(j.get("resume_count")) and s == "resume_ready"
+                        card = ui.element("div").classes("jcard" + (" unseen" if new else "") + (" fresh-resume" if fresh else "")) \
+                            .props("draggable=true")
                         with card:
                             with ui.row().classes("no-wrap items-start gap-2"):
                                 with ui.column().classes("gap-0 col"):
+                                    if new:
+                                        ui.html(f'<span class="new-pill">{"New résumé" if fresh else "New"}</span>') \
+                                            .classes("q-mb-xs")
                                     ui.label(j.get("company") or "").classes("co ellipsis")
                                     ui.label(j.get("title") or "").classes("ti")
                                 theme.ring(j.get("score"))
@@ -997,6 +1009,9 @@ def board() -> None:
                       on_change=lambda e: (opts.update(min=e.value), lanes.refresh())).props("label-always dense").classes("w-48")
         ui.switch("Show closed (rejected, withdrawn, skipped)", value=False,
                   on_change=lambda e: (opts.update(closed=e.value), lanes.refresh())).classes("muted")
+        ui.space()
+        ui.button("Mark all as seen", icon="done_all", on_click=lambda: (db.mark_all_opened(), lanes.refresh())) \
+            .props("flat dense no-caps").classes("ghost-btn").tooltip("Remove the highlight from jobs you haven't opened")
     lanes()
     page_timer([lanes.refresh])
 
