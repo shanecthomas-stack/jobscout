@@ -13,7 +13,7 @@ import subprocess
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import config, paths, runner
+from . import config, importer, paths, runner
 
 TYPES = {"website": "Website", "connector": "Connector", "email": "Email alerts"}
 FILE = paths.DATA / "sources.json"
@@ -35,6 +35,51 @@ def words(tool: str) -> list[str]:
     """search_jobs → [search, jobs]; getJobDetails → [get, job, details]."""
     v = re.sub(r"([a-z])([A-Z])", r"\1_\2", tool.rsplit("__", 1)[-1])
     return [w for w in re.split(r"[_\-]+", v.lower()) if w]
+
+
+# The sources JobScout comes with. They can be switched off but not removed; what they search for lives in a line of
+# the Sources section of requirements.md, as it always has.
+BUILTIN = [
+    {"id": "gmail", "name": "Gmail job alerts", "type": "email", "line": "Gmail alert senders",
+     "about": "Alert emails from LinkedIn, Indeed, Glassdoor, Dice and Wellfound",
+     "field": "Extra alert senders (optional)", "placeholder": "e.g. jobs@theladders.com, alerts@builtin.com"},
+    {"id": "upwork", "name": "Upwork", "type": "connector", "line": "Upwork search keywords",
+     "about": "Searches Upwork with your connector", "field": "Search terms (optional)",
+     "placeholder": 'e.g. "Python API", "data pipeline"'},
+    {"id": "indeed", "name": "Indeed search", "type": "connector", "line": "Indeed searches",
+     "about": "Searches Indeed with your connector; finds jobs your Indeed alerts miss",
+     "field": "Search terms (optional; your target titles if empty)",
+     "placeholder": '"Staff Software Engineer", "Senior .NET Engineer"'},
+]
+
+
+def builtin(source_id: str) -> dict[str, Any] | None:
+    return next((b for b in BUILTIN if b["id"] == source_id), None)
+
+
+def requirement(line: str) -> str:
+    """The value of a line in the Sources section of requirements.md, or '' if it only holds the template's hint."""
+    body = importer.section(paths.REQUIREMENTS.read_text(encoding="utf-8"), "Sources")
+    value = importer.get_line(body, line) or ""
+    return "" if re.match(r"\((optional|e\.g)", value) else value
+
+
+def set_requirement(line: str, value: str) -> None:
+    """Set (or clear) a line in the Sources section, keeping the line's own wording and everything else."""
+    text = paths.REQUIREMENTS.read_text(encoding="utf-8")
+    newline = "\r\n" if "\r\n" in text else "\n"
+    text = text.replace("\r\n", "\n")
+    value = " ".join(value.split())
+    lines = importer.section(text, "Sources").splitlines()
+    for i, ln in enumerate(lines):
+        m = re.match(r"\s*-\s*([^:]+):", ln)
+        if m and importer._norm(m[1]).startswith(importer._norm(line)):
+            lines[i] = f"{m[0]} {value}".rstrip()
+            break
+    else:
+        lines.append(f"- {line}: {value}".rstrip())
+    text = importer.replace_section(text, "Sources", "\n".join(lines).strip("\n"))
+    paths.REQUIREMENTS.write_text(text.replace("\n", newline), encoding="utf-8", newline="")
 
 
 class SourceError(ValueError):
@@ -143,7 +188,8 @@ def write_file(cfg: dict[str, Any]) -> None:
 
 def try_prompt(source_id: str) -> str:
     """A dry run that uses only this source, to see what it finds."""
-    return f"/job-scout --dry-run --max 2 --since 7d --sources custom:{source_id}"
+    name = source_id if builtin(source_id) else f"custom:{source_id}"
+    return f"/job-scout --dry-run --max 2 --since 7d --sources {name}"
 
 
 # ───────────────────────────── finding a connector's tools ─────────────────────────────

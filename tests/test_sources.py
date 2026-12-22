@@ -74,3 +74,20 @@ def test_tool_names_come_from_toolsearch_not_from_claudes_reply():
     tools = sources.tools_from_output(found + "\n" + said, "Dice")
     assert [(t["name"], t["addable"], t["description"]) for t in tools] == [
         ("mcp__claude_ai_Dice__apply_to_job", False, ""), ("mcp__claude_ai_Dice__search_jobs", True, "Finds jobs")]
+
+
+def test_built_in_search_terms_live_in_requirements():
+    from jobscout import paths
+    assert sources.requirement("Upwork search keywords") == ""            # only the template's hint so far
+    sources.set_requirement("Upwork search keywords", '"Python API",   "data pipeline"')
+    sources.set_requirement("Indeed searches", '"Staff Engineer"')        # changes the template's line
+    text = paths.REQUIREMENTS.read_text(encoding="utf-8")
+    assert '- Upwork search keywords: "Python API", "data pipeline"' in text
+    assert sources.requirement("Indeed searches") == '"Staff Engineer"' and "## Résumé header" in text
+    sources.set_requirement("Indeed searches", "")
+    assert sources.requirement("Indeed searches") == "" and "- Indeed searches:" in paths.REQUIREMENTS.read_text(encoding="utf-8")
+
+
+def test_trying_a_built_in_source():
+    assert sources.try_prompt("indeed").endswith("--sources indeed")
+    assert sources.try_prompt("working-nomads").endswith("--sources custom:working-nomads")

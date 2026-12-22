@@ -18,8 +18,6 @@ E = html.escape
 NAV = [("dashboard", "space_dashboard", "Dashboard", "/"), ("board", "view_kanban", "Pipeline", "/board"),
        ("jobs", "table_rows", "All jobs", "/jobs"), ("runs", "bolt", "Runs", "/runs"),
        ("settings", "tune", "Settings", "/settings")]
-SOURCES = [("gmail", "Gmail job alerts (LinkedIn, Indeed, Glassdoor, Dice, Wellfound)"), ("upwork", "Upwork"),
-           ("indeed", "Indeed search (needs the Indeed connector)")]
 DAYS = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
 
 
@@ -1457,13 +1455,9 @@ def letter_settings(cfg: dict[str, Any]) -> None:
 def search_settings(cfg: dict[str, Any]) -> None:
     r = cfg["run"]
     with ui.card().classes("glass w-full q-pa-lg gap-4"):
-        ui.label("Sources").classes("section-h")
-        boxes = {k: ui.checkbox(label, value=k in r["sources"]) for k, label in SOURCES}
-        ui.label("LinkedIn jobs are read only from the alert emails LinkedIn sends you. JobScout never opens "
-                 "linkedin.com. Set up job alerts on each site to feed it, and add other alert senders and Upwork and "
-                 "Indeed searches in Requirements. Indeed search finds jobs your Indeed alerts miss.").classes("muted text-sm")
-        ui.separator().classes("q-my-sm")
         own_sources(cfg)
+        ui.label("LinkedIn jobs are read only from the alert emails LinkedIn sends you: JobScout never opens linkedin.com. "
+                 "Set up job alerts on each site to feed Gmail job alerts.").classes("muted text-sm")
         ui.separator().classes("q-my-sm")
         ui.label("Each run").classes("section-h")
         with ui.row().classes("gap-6 items-end"):
@@ -1475,7 +1469,7 @@ def search_settings(cfg: dict[str, Any]) -> None:
 
         def save() -> None:
             cfg["run"] = {"max": int(mx.value or 0), "min_score": int(ms.value or 0), "since": since.value,
-                          "sources": [k for k, b in boxes.items() if b.value]}
+                          "sources": cfg["run"]["sources"]}       # switched in the list above, saved right away
             config.save(cfg)
             ui.notify("Search settings saved", type="positive")
         with ui.row().classes("w-full justify-end"):
@@ -1486,19 +1480,29 @@ SOURCE_ICONS = {"website": "language", "connector": "extension", "email": "mark_
 
 
 def own_sources(cfg: dict[str, Any]) -> None:
-    """The sources the user added: a list with Try it, Edit and Remove, and an Add source button. Saved right away."""
+    """Every source in one list: the built-in ones (switch, Try it, Edit) and the user's own (also Remove), and an Add
+    source button. Changes are saved right away."""
     @ui.refreshable
     def listing() -> None:
         items = sources.custom(cfg)
         with ui.row().classes("w-full items-center"):
-            ui.label("Your own sources").classes("section-h q-ma-none")
+            ui.label("Sources").classes("section-h q-ma-none")
             ui.space()
             ui.button("Add source", icon="add", on_click=lambda: source_dialog(cfg, None, listing.refresh)) \
                 .props("flat").classes("ghost-btn")
-        if not items:
-            ui.label("Add a job site Claude can read (such as Working Nomads), a job-search connector you've turned on "
-                     "in claude.ai, or another site's alert emails.").classes("muted text-sm")
-            return
+        for b in sources.BUILTIN:
+            terms = sources.requirement(b["line"])
+            with ui.row().classes("w-full items-center no-wrap gap-3 q-py-xs"):
+                ui.switch(value=b["id"] in cfg["run"]["sources"], on_change=lambda e, x=b: toggle_builtin(x, e.value)) \
+                    .tooltip("Use it in searches")
+                ui.icon(SOURCE_ICONS[b["type"]], size="20px").classes("muted")
+                with ui.column().classes("gap-0 col").style("min-width:0"):
+                    ui.label(b["name"]).classes("text-weight-bold")
+                    ui.label(f"{b['about']}" + (f" · {terms}" if terms else "")).classes("muted text-sm ellipsis")
+                ui.button("Try it", icon="science", on_click=lambda x=b: try_it(x)).props("flat dense no-caps") \
+                    .classes("ghost-btn").tooltip("A dry run with only this source: it finds and scores, but saves nothing")
+                ui.button(icon="edit", on_click=lambda x=b: builtin_dialog(x, listing.refresh)).props("flat round dense")
+                ui.element("div").style("width:34px")         # where Remove is for the user's own sources
         for s in items:
             detail = {"website": s.get("url", ""), "email": ", ".join(s.get("senders", [])),
                       "connector": f"{s.get('connector', '')}: {len(s.get('tools', []))} tool(s)"}[s["type"]]
@@ -1513,6 +1517,12 @@ def own_sources(cfg: dict[str, Any]) -> None:
                     .classes("ghost-btn").tooltip("A dry run with only this source: it finds and scores, but saves nothing")
                 ui.button(icon="edit", on_click=lambda x=s: source_dialog(cfg, x, listing.refresh)).props("flat round dense")
                 ui.button(icon="delete", on_click=lambda x=s: remove(x)).props("flat round dense")
+
+    def toggle_builtin(b: dict[str, Any], on: bool) -> None:
+        rest = [x for x in cfg["run"]["sources"] if x != b["id"]]
+        cfg["run"]["sources"] = [x["id"] for x in sources.BUILTIN if x["id"] in rest or (on and x["id"] == b["id"])]
+        config.save(cfg)
+        ui.notify(f"{b['name']} {'will' if on else 'won’t'} be searched", type="positive")
 
     def toggle(s: dict[str, Any], on: bool) -> None:
         s["enabled"] = on
@@ -1540,6 +1550,26 @@ def own_sources(cfg: dict[str, Any]) -> None:
                 ui.button("Remove", icon="delete", on_click=yes).classes("grad-btn")
         d.open()
     listing()
+
+
+def builtin_dialog(b: dict[str, Any], done: Callable[[], None]) -> None:
+    """A built-in source has only one thing to set: its line in the Sources section of Requirements."""
+    with top_dialog() as d, ui.card().classes("glass q-pa-lg gap-3").style("width:600px;max-width:92vw"):
+        ui.label(b["name"]).classes("h-title text-xl")
+        ui.label(b["about"]).classes("muted")
+        box = ui.textarea(b["field"], value=sources.requirement(b["line"]), placeholder=b["placeholder"]) \
+            .props("outlined dense autogrow").classes("w-full")
+        ui.label(f"Saved in Requirements, under Sources › {b['line']}.").classes("muted text-sm")
+
+        def save() -> None:
+            sources.set_requirement(b["line"], box.value or "")
+            d.close()
+            done()
+            ui.notify(f"{b['name']} saved", type="positive")
+        with ui.row().classes("w-full justify-end gap-2"):
+            ui.button("Cancel", on_click=d.close).props("flat").classes("ghost-btn")
+            ui.button("Save", icon="save", on_click=save).classes("grad-btn")
+    d.open()
 
 
 def source_dialog(cfg: dict[str, Any], old: dict[str, Any] | None, done: Callable[[], None]) -> None:
@@ -1602,8 +1632,8 @@ def source_dialog(cfg: dict[str, Any], old: dict[str, Any] | None, done: Callabl
                             note = tool["description"] if tool["addable"] else "Can't be used: it can change things."
                             if note:
                                 ui.label(note).classes("muted text-sm q-pt-sm")
-            field("notes", "What to look for (optional)", "e.g. Only the Development category. Skip jobs that need a "
-                  "European time zone.", area=True)
+            field("notes", "Search terms and what to look for (optional)", 'e.g. "Staff Software Engineer", ".NET". '
+                  "Only the Development category.", area=True)
 
         async def find() -> None:
             connector = vals["connector"].strip()
