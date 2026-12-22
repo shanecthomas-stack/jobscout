@@ -86,6 +86,10 @@ def test_built_in_search_terms_live_in_requirements():
     assert sources.requirement("Indeed searches") == '"Staff Engineer"' and "## Résumé header" in text
     sources.set_requirement("Indeed searches", "")
     assert sources.requirement("Indeed searches") == "" and "- Indeed searches:" in paths.REQUIREMENTS.read_text(encoding="utf-8")
+    paths.REQUIREMENTS.write_bytes(paths.REQUIREMENTS.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    sources.set_requirement("Indeed searches", "x")
+    data = paths.REQUIREMENTS.read_bytes()
+    assert data.count(b"\n") == data.count(b"\r\n")                        # Windows line endings kept
 
 
 def test_trying_a_built_in_source():

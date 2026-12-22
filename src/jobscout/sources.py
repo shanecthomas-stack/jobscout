@@ -66,7 +66,7 @@ def requirement(line: str) -> str:
 
 def set_requirement(line: str, value: str) -> None:
     """Set (or clear) a line in the Sources section, keeping the line's own wording and everything else."""
-    text = paths.REQUIREMENTS.read_text(encoding="utf-8")
+    text = paths.REQUIREMENTS.read_bytes().decode("utf-8")        # as is, to keep its line endings
     newline = "\r\n" if "\r\n" in text else "\n"
     text = text.replace("\r\n", "\n")
     value = " ".join(value.split())
