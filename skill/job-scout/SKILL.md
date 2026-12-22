@@ -77,9 +77,10 @@ would have been done. `--build <file>`: build mode. `--import <file>`: import mo
 
 ### Find
 - **Gmail job alerts** (if `gmail` is in sources): `search_threads` with
-  `from:(jobalerts-noreply@linkedin.com OR jobs-noreply@linkedin.com OR alert@indeed.com OR noreply@glassdoor.com OR
+  `from:(jobalerts-noreply@linkedin.com OR jobs-noreply@linkedin.com OR indeed.com OR glassdoor.com OR
   dice.com OR wellfound.com <extra senders from requirements.md>) newer_than:<since>`. Open each thread and pull out
-  every job: title, company, location, link (strip tracking parameters), and any pay or workplace text.
+  every job: title, company, location, link (strip tracking parameters), and any pay or workplace text. Skip emails from these
+  sites that list no jobs (welcome, account and marketing emails).
 - **Upwork** (if `upwork` is in sources): `find_jobs` `action: smart_search` with `upworkOrgUid` (first run: get it
   from `list_accounts` and save it), then `action: search` with the keywords from `requirements.md`. Combine keywords
   into a few queries to stay under the rate limit; wait a few seconds after a rate-limit error and don't loop.
