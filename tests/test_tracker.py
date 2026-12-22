@@ -142,7 +142,9 @@ def test_upgrading_highlights_only_the_last_days_resumes():
         ingest.attach_resume(j, f"https://docs.google.com/document/d/{j}")
     with sqlite3.connect(paths.DB) as con:
         con.execute("UPDATE jobs SET first_seen='2026-01-01' WHERE id=?", (old,))
-        con.execute("ALTER TABLE jobs DROP COLUMN opened_at")
+        # A jobs table from before this version. Rebuilt rather than DROP COLUMN, which older SQLite can't do here.
+        cols = ", ".join(r[1] for r in con.execute("PRAGMA table_info(jobs)") if r[1] != "opened_at")
+        con.executescript(f"CREATE TABLE old AS SELECT {cols} FROM jobs; DROP TABLE jobs; ALTER TABLE old RENAME TO jobs;")
     db.init()
     assert db.job(recent)["opened_at"] == "" and db.job(old)["opened_at"] and db.job(plain)["opened_at"]
 
