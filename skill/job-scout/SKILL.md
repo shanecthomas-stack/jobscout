@@ -84,9 +84,11 @@ would have been done. `--build <file>`: build mode. `--import <file>`: import mo
   into a few queries to stay under the rate limit; wait a few seconds after a rate-limit error and don't loop.
 - **Indeed** (if `indeed` is in sources): load `mcp__claude_ai_Indeed__search_jobs` and
   `mcp__claude_ai_Indeed__get_job_details` with ToolSearch and read their parameters. Run at most 3 searches: the
-  "Indeed searches" line in `requirements.md`, or if it's empty the target titles, with the location from the
-  "Location / remote" deal-breaker (e.g. "remote"), newest first and limited to the `since` window if the tool
-  allows. Take title, company, location, pay and link from each result, and set `source` to `indeed`. Call
+  "Indeed searches" line in `requirements.md`, or if it's empty the target titles, as `search`. Take `location` and
+  `country_code` from the "Location / remote" deal-breaker (e.g. "remote" and "US"; a city as "City, ST"), and set
+  `job_type` only if the user accepts a single employment type. The search has no date filter, so rely on
+  `seen.txt` to skip jobs already tracked. Take title, company, location, pay and link from each result, and set
+  `source` to `indeed`. Call
   `get_job_details` only for jobs that pass the deal-breakers on the search result, at most 15 per run, and use its
   description for scoring. Use no other Indeed tool (never the user's Indeed résumé or profile). If the tools aren't
   available, add "Indeed: the Indeed connector isn't connected" to the run's errors and carry on.
