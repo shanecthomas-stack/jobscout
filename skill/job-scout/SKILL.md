@@ -1,7 +1,7 @@
 ---
 name: job-scout
-description: Find new job postings that fit the user's experience and requirements (Gmail job-alert emails, Upwork), score them, write a tailored résumé for each strong match from their master work history into Google Drive, and hand everything to the JobScout app. Also builds or rebuilds one résumé on request. Never submits applications or sends email. Use when the user runs /job-scout or the JobScout app or a scheduled task invokes it.
-argument-hint: "[--dry-run] [--max 5] [--since 2d] [--sources gmail,upwork] [--min-score 70] [--letters] | --build <request.json> | --import <request.json> | --letter <request.json>"
+description: Find new job postings that fit the user's experience and requirements (Gmail job-alert emails, Upwork, Indeed), score them, write a tailored résumé for each strong match from their master work history into Google Drive, and hand everything to the JobScout app. Also builds or rebuilds one résumé on request. Never submits applications or sends email. Use when the user runs /job-scout or the JobScout app or a scheduled task invokes it.
+argument-hint: "[--dry-run] [--max 5] [--since 2d] [--sources gmail,upwork,indeed] [--min-score 70] [--letters] | --build <request.json> | --import <request.json> | --letter <request.json>"
 disable-model-invocation: true
 ---
 
@@ -82,10 +82,20 @@ would have been done. `--build <file>`: build mode. `--import <file>`: import mo
 - **Upwork** (if `upwork` is in sources): `find_jobs` `action: smart_search` with `upworkOrgUid` (first run: get it
   from `list_accounts` and save it), then `action: search` with the keywords from `requirements.md`. Combine keywords
   into a few queries to stay under the rate limit; wait a few seconds after a rate-limit error and don't loop.
+- **Indeed** (if `indeed` is in sources): load `mcp__claude_ai_Indeed__search_jobs` and
+  `mcp__claude_ai_Indeed__get_job_details` with ToolSearch and read their parameters. Run at most 3 searches: the
+  "Indeed searches" line in `requirements.md`, or if it's empty the target titles, with the location from the
+  "Location / remote" deal-breaker (e.g. "remote"), newest first and limited to the `since` window if the tool
+  allows. Take title, company, location, pay and link from each result, and set `source` to `indeed`. Call
+  `get_job_details` only for jobs that pass the deal-breakers on the search result, at most 15 per run, and use its
+  description for scoring. Use no other Indeed tool (never the user's Indeed résumé or profile). If the tools aren't
+  available, add "Indeed: the Indeed connector isn't connected" to the run's errors and carry on.
 - **Key** each job as `lower(company)|lower(title)|lower(location)` (Upwork: the job id). Skip keys in `seen.txt`.
+  A job found both in an Indeed alert email and by Indeed search gets the same key, so keep it once.
 
 ### Score (0 to 100)
-Use the full description when you can reach it without signing in (the company's own careers page, Upwork `get`).
+Use the full description when you can reach it without signing in (the company's own careers page, Upwork `get`, Indeed
+`get_job_details`).
 LinkedIn jobs are scored from the alert text only (rule 5); you may look for the same posting on the company's own
 careers site. If you can't reach a full description, add the flag "Partial info: scored from the alert text only."
 

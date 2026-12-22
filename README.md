@@ -11,7 +11,7 @@ strong match from your real work history, and JobScout keeps your whole search i
 ## What it does
 
 - **Finds jobs for you.** Reads the job-alert emails you already get (LinkedIn, Indeed, Glassdoor, Dice, Wellfound)
-  and searches Upwork. It never logs in to job sites or scrapes LinkedIn.
+  and can search Upwork and Indeed. It never logs in to job sites or scrapes LinkedIn.
 - **Scores every job** against what you want (titles, pay, remote/hybrid, deal-breakers) and what you've actually done.
 - **Writes tailored résumés** into your Google Drive, only from your own work history. No invented numbers, ever.
 - **Tracks every application** on a drag-and-drop board: New → Shortlisted → Résumé ready → Applied → Screening →
@@ -84,8 +84,8 @@ Download the new ZIP and run **`Install JobScout.cmd`** again. Your jobs, notes 
 - Everything JobScout tracks stays **on your PC** in `%USERPROFILE%\JobScout\` (a single SQLite file plus
   your settings). Nothing is uploaded except the résumés, which go to **your own** Google Drive.
 - Searches and résumé writing are done by Claude Code on your account, using the connectors you turned on.
-- Background runs can only use a short list of tools: read email, read and create Drive files, search Upwork, search
-  and read web pages, read local files, and write to a few folders in JobScout's data home. By default they have no
+- Background runs can only use a short list of tools: read email, read and create Drive files, search Upwork and
+  Indeed, search and read web pages, read local files, and write to a few folders in JobScout's data home. By default they have no
   shell and can't send email or messages. You can review the list in **Settings → Advanced**.
 - If you turn on the results email, a separate Claude session sends it. A check in JobScout replaces whatever that
   session tries to send with JobScout's own email to your address, so it can't write to anyone else.

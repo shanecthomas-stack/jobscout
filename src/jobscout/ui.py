@@ -18,7 +18,8 @@ E = html.escape
 NAV = [("dashboard", "space_dashboard", "Dashboard", "/"), ("board", "view_kanban", "Pipeline", "/board"),
        ("jobs", "table_rows", "All jobs", "/jobs"), ("runs", "bolt", "Runs", "/runs"),
        ("settings", "tune", "Settings", "/settings")]
-SOURCES = [("gmail", "Gmail job alerts (LinkedIn, Indeed, Glassdoor, Dice, Wellfound)"), ("upwork", "Upwork")]
+SOURCES = [("gmail", "Gmail job alerts (LinkedIn, Indeed, Glassdoor, Dice, Wellfound)"), ("upwork", "Upwork"),
+           ("indeed", "Indeed search (needs the Indeed connector)")]
 DAYS = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
 
 
@@ -1444,8 +1445,8 @@ def search_settings(cfg: dict[str, Any]) -> None:
         ui.label("Sources").classes("section-h")
         boxes = {k: ui.checkbox(label, value=k in r["sources"]) for k, label in SOURCES}
         ui.label("LinkedIn jobs are read only from the alert emails LinkedIn sends you. JobScout never opens "
-                 "linkedin.com. Set up job alerts on each site to feed it, and add other alert senders and Upwork "
-                 "keywords in Requirements.").classes("muted text-sm")
+                 "linkedin.com. Set up job alerts on each site to feed it, and add other alert senders and Upwork and "
+                 "Indeed searches in Requirements. Indeed search finds jobs your Indeed alerts miss.").classes("muted text-sm")
         ui.separator().classes("q-my-sm")
         ui.label("Each run").classes("section-h")
         with ui.row().classes("gap-6 items-end"):
@@ -1566,7 +1567,7 @@ def setup_check() -> None:
         ui.separator()
         ui.label("Connectors").classes("section-h")
         ui.markdown("Job Scout reads **Gmail** job alerts and writes résumés to **Google Drive**, and can search "
-                    "**Upwork**. Turn these connectors on at **claude.ai → Settings → Connectors**, signed in with "
+                    "**Upwork** and **Indeed**. Turn these connectors on at **claude.ai → Settings → Connectors**, signed in with "
                     "the same account you use in Claude Code. A test run (Runs › Dry run) shows any that are missing.") \
             .classes("muted text-sm")
         ui.separator()

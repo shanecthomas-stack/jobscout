@@ -107,3 +107,16 @@ def test_only_documents_in_the_resume_folder_open():
     paths.SETTINGS.write_text("{}")
     assert ui.resume_file("resumes/../settings.json") is None
     assert ui.resume_file("C:/Windows/notepad.exe") is None
+
+
+def test_settings_from_before_indeed_get_its_tools_and_keep_the_users_own():
+    import json
+    from jobscout import config
+    old = [t for t in config.DEFAULT_TOOLS if "Indeed" not in t] + ["mcp__my_tool"]
+    paths.SETTINGS.write_text(json.dumps({"allowed_tools": old, "tools_version": 2}), encoding="utf-8")
+    tools = config.load()["allowed_tools"]
+    assert "mcp__claude_ai_Indeed__search_jobs" in tools and "mcp__my_tool" in tools
+    assert "indeed" not in config.load()["run"]["sources"]           # the user turns it on
+    removed = [t for t in config.DEFAULT_TOOLS if "get_job_details" not in t]
+    paths.SETTINGS.write_text(json.dumps({"allowed_tools": removed, "tools_version": 3}), encoding="utf-8")
+    assert "mcp__claude_ai_Indeed__get_job_details" not in config.load()["allowed_tools"]   # a removal sticks

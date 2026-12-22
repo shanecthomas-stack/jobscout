@@ -20,9 +20,12 @@ DEFAULT_TOOLS = [
     "mcp__claude_ai_Google_Drive__search_files",
     "mcp__claude_ai_Upwork__upwork__find_jobs", "mcp__claude_ai_Upwork__upwork__list_accounts",
     "mcp__claude_ai_Upwork__upwork__get_tool_help",
+    "mcp__claude_ai_Indeed__search_jobs", "mcp__claude_ai_Indeed__get_job_details",
 ]
 
-TOOLS_VERSION = 2
+TOOLS_VERSION = 3
+# Defaults added in each version, given to settings saved before it (the user's own list is otherwise kept as is).
+ADDED_TOOLS = {3: ["mcp__claude_ai_Indeed__search_jobs", "mcp__claude_ai_Indeed__get_job_details"]}
 # Defaults in version 1 that allowed far more than intended (any Python code, writing any file).
 RETIRED_TOOLS = {"Write", "Edit", "Bash(python:*)", "Bash(py:*)", "Bash(uv run:*)",
                  "mcp__claude_ai_Google_Drive__update_file"}
@@ -47,11 +50,17 @@ def _merge(base: dict, over: dict) -> dict:
 
 
 def _upgrade_tools(saved: dict[str, Any]) -> dict[str, Any]:
-    """Settings saved by an older version keep the user's own additions but lose the retired defaults."""
-    if "allowed_tools" in saved and saved.get("tools_version", 1) < 2:
+    """Settings saved by an older version keep the user's own additions, lose the retired defaults and get new ones."""
+    if "allowed_tools" not in saved:
+        return saved
+    version = saved.get("tools_version", 1)
+    if version < 2:
         extra = [t for t in saved["allowed_tools"] if t not in RETIRED_TOOLS and t not in DEFAULT_TOOLS]
-        saved = saved | {"allowed_tools": DEFAULT_TOOLS + extra, "tools_version": TOOLS_VERSION}
-    return saved
+        return saved | {"allowed_tools": DEFAULT_TOOLS + extra, "tools_version": TOOLS_VERSION}
+    tools = list(saved["allowed_tools"])
+    for v in range(version + 1, TOOLS_VERSION + 1):
+        tools += [t for t in ADDED_TOOLS.get(v, []) if t not in tools]
+    return saved | {"allowed_tools": tools, "tools_version": TOOLS_VERSION}
 
 
 def load() -> dict[str, Any]:
