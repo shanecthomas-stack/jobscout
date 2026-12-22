@@ -8,7 +8,7 @@ import subprocess
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import quote
+from urllib.parse import urlsplit, quote
 
 from nicegui import app, run as background, ui
 
@@ -1491,20 +1491,19 @@ def own_sources(cfg: dict[str, Any]) -> None:
             ui.button("Add source", icon="add", on_click=lambda: source_dialog(cfg, None, listing.refresh)) \
                 .props("flat").classes("ghost-btn")
         for b in sources.BUILTIN:
-            terms = sources.requirement(b["line"])
             with ui.row().classes("w-full items-center no-wrap gap-3 q-py-xs"):
                 ui.switch(value=b["id"] in cfg["run"]["sources"], on_change=lambda e, x=b: toggle_builtin(x, e.value)) \
                     .tooltip("Use it in searches")
                 ui.icon(SOURCE_ICONS[b["type"]], size="20px").classes("muted")
                 with ui.column().classes("gap-0 col").style("min-width:0"):
                     ui.label(b["name"]).classes("text-weight-bold")
-                    ui.label(f"{b['about']}" + (f" · {terms}" if terms else "")).classes("muted text-sm ellipsis")
+                    ui.label(b["about"]).classes("muted text-sm ellipsis")
                 ui.button("Try it", icon="science", on_click=lambda x=b: try_it(x)).props("flat dense no-caps") \
                     .classes("ghost-btn").tooltip("A dry run with only this source: it finds and scores, but saves nothing")
                 ui.button(icon="edit", on_click=lambda x=b: builtin_dialog(x, listing.refresh)).props("flat round dense")
                 ui.element("div").style("width:34px")         # where Remove is for the user's own sources
         for s in items:
-            detail = {"website": s.get("url", ""), "email": ", ".join(s.get("senders", [])),
+            detail = {"website": urlsplit(s.get("url", "")).hostname or "", "email": ", ".join(s.get("senders", [])),
                       "connector": f"{s.get('connector', '')}: {len(s.get('tools', []))} tool(s)"}[s["type"]]
             with ui.row().classes("w-full items-center no-wrap gap-3 q-py-xs"):
                 ui.switch(value=s.get("enabled", True), on_change=lambda e, x=s: toggle(x, e.value)) \
