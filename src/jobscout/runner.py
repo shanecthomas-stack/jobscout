@@ -32,9 +32,10 @@ def find_claude() -> str | None:
 
 
 def scan_prompt(cfg: dict[str, Any], dry_run: bool = False) -> str:
+    from . import sources
     r = cfg["run"]
     args = [f"--max {r['max']}", f"--min-score {r['min_score']}", f"--since {r['since']}",
-            f"--sources {','.join(r['sources'])}"]
+            f"--sources {','.join(r['sources'] + sources.enabled_ids(cfg))}"]
     if cfg["letters"]["auto"]:
         args.append("--letters")
     if dry_run:
@@ -128,7 +129,8 @@ SENDING_TOOLS = [
 
 def build_command(claude: str, prompt: str, cfg: dict[str, Any], gated: str = "") -> list[str]:
     """The Claude Code command line for a background run. gated: a sending tool that a hook decides on instead."""
-    allowed = cfg["allowed_tools"]
+    from . import sources
+    allowed = cfg["allowed_tools"] + [t for t in sources.run_tools(cfg, prompt) if t not in cfg["allowed_tools"]]
     # Built-in tools that aren't listed (Bash, PowerShell, ...) are removed from the run altogether.
     builtin = {t.split("(")[0] for t in allowed if not t.startswith("mcp__")}
     if "Edit" in builtin:
@@ -156,6 +158,8 @@ def _execute(run: Run) -> None:
         db.finish_run(run.run_id, "failed", None, "Claude Code not found")
         return
     ingest.import_inbox()                       # make sure seen.txt is current before the skill reads it
+    from . import sources
+    sources.write_file(cfg)                     # the sources the user added, for the skill to read
     drafts = {"import": importer, "letter": letters}.get(run.kind)      # runs that only write one draft
     if drafts:
         cfg = cfg | {"allowed_tools": drafts.allowed_tools()}

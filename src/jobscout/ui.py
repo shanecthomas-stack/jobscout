@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 from nicegui import app, run as background, ui
 
-from . import apply, config, db, importer, ingest, letters, mailer, paths, runner, safe, system, theme
+from . import apply, config, db, importer, ingest, letters, mailer, paths, runner, safe, sources, system, theme
 
 E = html.escape
 NAV = [("dashboard", "space_dashboard", "Dashboard", "/"), ("board", "view_kanban", "Pipeline", "/board"),
@@ -1463,6 +1463,8 @@ def search_settings(cfg: dict[str, Any]) -> None:
                  "linkedin.com. Set up job alerts on each site to feed it, and add other alert senders and Upwork and "
                  "Indeed searches in Requirements. Indeed search finds jobs your Indeed alerts miss.").classes("muted text-sm")
         ui.separator().classes("q-my-sm")
+        own_sources(cfg)
+        ui.separator().classes("q-my-sm")
         ui.label("Each run").classes("section-h")
         with ui.row().classes("gap-6 items-end"):
             mx = ui.number("Most résumés per run", value=r["max"], min=0, max=20).props("outlined dense").classes("w-48")
@@ -1478,6 +1480,175 @@ def search_settings(cfg: dict[str, Any]) -> None:
             ui.notify("Search settings saved", type="positive")
         with ui.row().classes("w-full justify-end"):
             ui.button("Save", icon="save", on_click=save).classes("grad-btn")
+
+
+SOURCE_ICONS = {"website": "language", "connector": "extension", "email": "mark_email_unread"}
+
+
+def own_sources(cfg: dict[str, Any]) -> None:
+    """The sources the user added: a list with Try it, Edit and Remove, and an Add source button. Saved right away."""
+    @ui.refreshable
+    def listing() -> None:
+        items = sources.custom(cfg)
+        with ui.row().classes("w-full items-center"):
+            ui.label("Your own sources").classes("section-h q-ma-none")
+            ui.space()
+            ui.button("Add source", icon="add", on_click=lambda: source_dialog(cfg, None, listing.refresh)) \
+                .props("flat").classes("ghost-btn")
+        if not items:
+            ui.label("Add a job site Claude can read (such as Working Nomads), a job-search connector you've turned on "
+                     "in claude.ai, or another site's alert emails.").classes("muted text-sm")
+            return
+        for s in items:
+            detail = {"website": s.get("url", ""), "email": ", ".join(s.get("senders", [])),
+                      "connector": f"{s.get('connector', '')}: {len(s.get('tools', []))} tool(s)"}[s["type"]]
+            with ui.row().classes("w-full items-center no-wrap gap-3 q-py-xs"):
+                ui.switch(value=s.get("enabled", True), on_change=lambda e, x=s: toggle(x, e.value)) \
+                    .tooltip("Use it in searches")
+                ui.icon(SOURCE_ICONS[s["type"]], size="20px").classes("muted")
+                with ui.column().classes("gap-0 col").style("min-width:0"):
+                    ui.label(s["name"]).classes("text-weight-bold")
+                    ui.label(f"{sources.TYPES[s['type']]} · {detail}").classes("muted text-sm ellipsis")
+                ui.button("Try it", icon="science", on_click=lambda x=s: try_it(x)).props("flat dense no-caps") \
+                    .classes("ghost-btn").tooltip("A dry run with only this source: it finds and scores, but saves nothing")
+                ui.button(icon="edit", on_click=lambda x=s: source_dialog(cfg, x, listing.refresh)).props("flat round dense")
+                ui.button(icon="delete", on_click=lambda x=s: remove(x)).props("flat round dense")
+
+    def toggle(s: dict[str, Any], on: bool) -> None:
+        s["enabled"] = on
+        config.save(cfg)
+        ui.notify(f"{s['name']} {'will' if on else 'won’t'} be searched", type="positive")
+
+    def try_it(s: dict[str, Any]) -> None:
+        if runner.start("manual", sources.try_prompt(s["id"])) is None:
+            ui.notify("A run is already in progress.", type="warning")
+        else:
+            ui.navigate.to("/runs")
+
+    def remove(s: dict[str, Any]) -> None:
+        with top_dialog() as d, ui.card().classes("glass q-pa-lg gap-3"):
+            ui.label(f"Remove {s['name']}?").classes("h-title text-lg")
+            ui.label("Jobs it already found stay in JobScout.").classes("muted")
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Cancel", on_click=d.close).props("flat").classes("ghost-btn")
+
+                def yes() -> None:
+                    cfg["custom_sources"] = [x for x in sources.custom(cfg) if x["id"] != s["id"]]
+                    config.save(cfg)
+                    d.close()
+                    listing.refresh()
+                ui.button("Remove", icon="delete", on_click=yes).classes("grad-btn")
+        d.open()
+    listing()
+
+
+def source_dialog(cfg: dict[str, Any], old: dict[str, Any] | None, done: Callable[[], None]) -> None:
+    state: dict[str, Any] = {"type": (old or {}).get("type", "website"), "found": None, "busy": False}
+    if old and old["type"] == "connector":
+        state["found"] = [{"name": t, "description": "", "addable": sources.addable(t), "suggested": True}
+                          for t in old.get("tools", [])]
+    ticked: dict[str, Any] = {}
+    o = old or {}
+    vals = {"url": o.get("url", ""), "senders": ", ".join(o.get("senders", [])), "connector": o.get("connector", ""),
+            "notes": o.get("notes", "")}      # kept while the form is redrawn
+
+    def field(key: str, label: str, placeholder: str, area: bool = False) -> Any:
+        f = (ui.textarea if area else ui.input)(label, value=vals[key], placeholder=placeholder,
+                                                on_change=lambda e: vals.update({key: e.value}))
+        return f.props("outlined dense" + (" autogrow" if area else "")).classes("w-full")
+
+    with top_dialog() as d, ui.card().classes("glass q-pa-lg gap-3").style("width:640px;max-width:92vw"):
+        ui.label("Edit source" if old else "Add a source").classes("h-title text-xl")
+        kind = ui.toggle(sources.TYPES, value=state["type"], on_change=lambda e: (state.update(type=e.value), body.refresh())) \
+            .props("no-caps unelevated" + (" disable" if old else ""))
+        name = ui.input("Name", value=(old or {}).get("name", ""), placeholder="e.g. Working Nomads").props("outlined dense") \
+            .classes("w-80")
+        if old:
+            name.props("readonly")
+
+        @ui.refreshable
+        def body() -> None:
+            t = state["type"]
+            if t == "website":
+                ui.label("A page that lists jobs, already filtered the way you want if the site allows it. Claude reads it "
+                         "signed out, like any visitor, and never signs in.").classes("muted text-sm")
+                field("url", "Page address", "https://www.workingnomads.com/jobs?category=development")
+            elif t == "email":
+                ui.label("Alert emails from another job site. Set up the alerts on that site first; Claude finds them in "
+                         "Gmail.").classes("muted text-sm")
+                field("senders", "Sender address or domain", "e.g. jobs@theladders.com")
+            else:
+                ui.label("A job-search connector you've turned on at claude.ai › Settings › Connectors. JobScout lets "
+                         "searches use only its tools that read: never ones that apply, message or change anything.") \
+                    .classes("muted text-sm")
+                with ui.row().classes("items-end gap-2 w-full"):
+                    field("connector", "Connector name", "e.g. Dice").classes(remove="w-full", add="col")
+                    ui.button("Find its tools", icon="search", on_click=find).props("flat" + (" disable" if state["busy"] else "")) \
+                        .classes("ghost-btn")
+                if state["busy"]:
+                    with ui.row().classes("items-center gap-3"):
+                        ui.spinner(size="22px")
+                        ui.label("Asking Claude which tools this connector has… about 15 seconds.")
+                elif state["found"] is not None:
+                    ticked.clear()
+                    for tool in state["found"]:
+                        short = tool["name"].rsplit("__", 1)[-1]
+                        with ui.row().classes("items-start no-wrap gap-2"):
+                            box = ui.checkbox(short, value=tool["suggested"] and tool["addable"])
+                            if tool["addable"]:
+                                ticked[tool["name"]] = box
+                            else:
+                                box.props("disable")
+                            note = tool["description"] if tool["addable"] else "Can't be used: it can change things."
+                            if note:
+                                ui.label(note).classes("muted text-sm q-pt-sm")
+            field("notes", "What to look for (optional)", "e.g. Only the Development category. Skip jobs that need a "
+                  "European time zone.", area=True)
+
+        async def find() -> None:
+            connector = vals["connector"].strip()
+            state.update(busy=True)
+            body.refresh()
+            try:
+                state["found"] = await background.io_bound(sources.find_tools, connector)
+                if not name.value:
+                    name.value = connector
+            except sources.SourceError as e:
+                with d:
+                    ui.notify(str(e), type="warning", multi_line=True)
+            finally:
+                state["busy"] = False
+                with d:
+                    body.refresh()
+
+        body()
+
+        def save() -> None:
+            t = state["type"]
+            entry = {"type": t, "name": name.value, "enabled": o.get("enabled", True), "notes": vals["notes"]}
+            if t == "website":
+                entry["url"] = vals["url"]
+            elif t == "email":
+                entry["senders"] = vals["senders"]
+            else:
+                entry["connector"] = vals["connector"]
+                entry["tools"] = [n for n, b in ticked.items() if b.value]
+            try:
+                clean = sources.clean(entry, cfg, editing=(old or {}).get("id", ""))
+            except sources.SourceError as e:
+                ui.notify(str(e), type="warning", multi_line=True)
+                return
+            items = sources.custom(cfg)
+            cfg["custom_sources"] = [clean if x["id"] == clean["id"] else x for x in items] if old else items + [clean]
+            config.save(cfg)
+            d.close()
+            done()
+            ui.notify(f"{clean['name']} saved. Use Try it to see what it finds.", type="positive")
+        with ui.row().classes("w-full justify-end gap-2"):
+            ui.button("Cancel", on_click=d.close).props("flat").classes("ghost-btn")
+            ui.button("Save", icon="save", on_click=save).classes("grad-btn")
+    _ = kind
+    d.open()
 
 
 def email_settings(cfg: dict[str, Any]) -> None:

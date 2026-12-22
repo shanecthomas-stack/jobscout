@@ -34,6 +34,7 @@ DEFAULTS: dict[str, Any] = {
     "run": {"max": 5, "min_score": 70, "since": "2d", "sources": ["gmail", "upwork"]},
     "schedule": {"enabled": False, "time": "07:30", "days": ["MON", "TUE", "WED", "THU", "FRI"]},
     "app": {"native_window": True, "claude_path": "", "model": ""},
+    "custom_sources": [],                                 # websites, connectors and alert senders the user added
     "email": {"when": "off", "to": ""},                 # when: off | scheduled | all; to: empty = résumé header
     "letters": {"default": "none", "auto": False},      # default: none | mine | ai; auto: one with every résumé
     "allowed_tools": DEFAULT_TOOLS,

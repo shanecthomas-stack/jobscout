@@ -11,7 +11,8 @@ strong match from your real work history, and JobScout keeps your whole search i
 ## What it does
 
 - **Finds jobs for you.** Reads the job-alert emails you already get (LinkedIn, Indeed, Glassdoor, Dice, Wellfound)
-  and can search Upwork and Indeed. It never logs in to job sites or scrapes LinkedIn.
+  and can search Upwork and Indeed, plus job sites, connectors and alert emails you add yourself. It never logs
+  in to job sites or scrapes LinkedIn.
 - **Scores every job** against what you want (titles, pay, remote/hybrid, deal-breakers) and what you've actually done.
 - **Writes tailored résumés** into your Google Drive, only from your own work history. No invented numbers, ever.
 - **Tracks every application** on a drag-and-drop board: New → Shortlisted → Résumé ready → Applied → Screening →
