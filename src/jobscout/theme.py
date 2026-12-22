@@ -77,6 +77,9 @@ body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-even
 .new-pill { font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; padding: 1px 7px;
   border-radius: 99px; background: rgba(124,92,255,.25); color: #ddd6fe; white-space: nowrap; }
 .fresh-resume .new-pill { background: rgba(52,211,153,.22); color: #bbf7d0; }
+.nav-count { margin-left: auto; min-width: 22px; padding: 1px 7px; border-radius: 99px; font-size: 11px;
+  font-weight: 700; text-align: center; background: rgba(124,92,255,.85); color: white; }
+.chip.due { background: rgba(250,204,21,.18); color: #fde68a; font-weight: 600; }
 .chip.src { display: inline-flex; align-items: center; gap: 5px; }
 .chip.src i { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
 .jcard .co { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .05em; }

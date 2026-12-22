@@ -78,6 +78,12 @@ def chips(job: dict[str, Any]) -> str:
     flags = job.get("fit", {}).get("flags") or []
     if any("partial" in f.lower() for f in flags):
         out.append('<span class="chip warn">partial info</span>')
+    when = (job.get("next_date") or "")[:10]
+    if when and job.get("status") not in db.CLOSED:
+        due = when <= date.today().isoformat()
+        tip = E(job.get("next_step") or "Follow up")
+        out.append(f'<span class="chip{" due" if due else ""}" title="{tip}">{"⏰ due" if due else "⏰"} '
+                   f'{E(fmt_date(when))}</span>')
     if job.get("applied_at"):
         out.append(f'<span class="chip">applied {E(fmt_date(job["applied_at"][:10]))}</span>')
     if job.get("resume_count"):
@@ -105,8 +111,10 @@ def frame(active: str, title: str, subtitle: str = "") -> ui.column:
                 ui.label("AI job search cockpit").classes("muted text-xs")
         ui.element("div").classes("q-mt-sm")
         for key, icon, label, href in NAV:
+            count = '<span class="nav-count" style="display:none"></span>' if key == "board" else ""
             ui.html(f'<a class="nav-item {"active" if key == active else ""}" href="{href}">'
-                    f'<span class="material-icons" style="font-size:20px">{icon}</span>{label}</a>')
+                    f'<span class="material-icons" style="font-size:20px">{icon}</span>{label}{count}</a>')
+        unseen_badge()
         ui.space()
         run_badge()
     container = ui.column().classes("w-full q-px-xl q-py-lg gap-5").style("box-sizing:border-box")
@@ -119,6 +127,22 @@ def frame(active: str, title: str, subtitle: str = "") -> ui.column:
             ui.space()
             run_buttons()
     return container
+
+
+def unseen_badge() -> None:
+    """The number next to Pipeline: jobs the user hasn't opened. Checked every few seconds, so it follows runs and clicks."""
+    last = {"n": -1}
+
+    def update() -> None:
+        n = db.unseen_count()
+        if n != last["n"]:
+            last["n"] = n
+            text = "99+" if n > 99 else str(n)
+            ui.run_javascript(f"""document.querySelectorAll('.nav-count').forEach(e => {{
+                e.textContent = '{text}'; e.style.display = {'""' if n else '"none"'};
+                e.title = '{n} new job{"" if n == 1 else "s"} you haven\\'t opened'; }})""")
+    ui.timer(3, update)
+    ui.timer(0.3, update, once=True)
 
 
 @ui.refreshable
@@ -957,7 +981,7 @@ def dashboard() -> None:
 @ui.page("/board")
 def board() -> None:
     frame("board", "Pipeline", "Drag a card to move it through your application workflow.")
-    opts = {"min": 60, "closed": False}
+    opts = {"min": 60, "closed": False, "source": ""}
     drag: dict[str, int | None] = {"id": None}
 
     @ui.refreshable
@@ -967,7 +991,8 @@ def board() -> None:
         with ui.element("div").classes("board w-full"):
             for s in statuses:
                 items = [j for j in all_jobs if j["status"] == s
-                         and (s != "new" or (j.get("score") or 0) >= opts["min"])]
+                         and (s != "new" or (j.get("score") or 0) >= opts["min"])
+                         and (not opts["source"] or (j.get("source") or "").lower() == opts["source"])]
                 lane = ui.element("div").classes("lane glass")
                 with lane:
                     ui.html(f'<div class="lane-head"><span class="lane-dot" style="background:{db.COLOR[s]};color:{db.COLOR[s]}">'
@@ -1007,6 +1032,10 @@ def board() -> None:
                       on_change=lambda e: (opts.update(min=e.value), lanes.refresh())).props("label-always dense").classes("w-48")
         ui.switch("Show closed (rejected, withdrawn, skipped)", value=False,
                   on_change=lambda e: (opts.update(closed=e.value), lanes.refresh())).classes("muted")
+        found = sorted({(j.get("source") or "").lower() for j in db.jobs() if j.get("source")}, key=db.source_label)
+        ui.select({"": "All sources", **{s: db.source_label(s) for s in found}}, value="", label="Source",
+                  on_change=lambda e: (opts.update(source=e.value or ""), lanes.refresh())) \
+            .props("outlined dense options-dense").classes("w-44")
         ui.space()
         ui.button("Mark all as seen", icon="done_all", on_click=lambda: (db.mark_all_opened(), lanes.refresh())) \
             .props("flat dense no-caps").classes("ghost-btn").tooltip("Remove the highlight from jobs you haven't opened")

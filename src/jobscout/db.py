@@ -249,6 +249,14 @@ def mark_opened(job_id: int) -> bool:
                            (now(), job_id)).rowcount > 0
 
 
+def unseen_count(min_score: int = 60) -> int:
+    """Open jobs the user hasn't opened yet, counted the way the Pipeline shows them (weak new jobs are hidden there)."""
+    with connect() as con:
+        return con.execute(
+            f"""SELECT COUNT(*) FROM jobs WHERE COALESCE(opened_at, '')='' AND status IN ({",".join("?" * len(OPEN))})
+                AND (status != 'new' OR COALESCE(score, 0) >= ?)""", (*OPEN, min_score)).fetchone()[0]
+
+
 def mark_all_opened() -> None:
     with connect() as con:
         con.execute("UPDATE jobs SET opened_at=? WHERE COALESCE(opened_at, '')=''", (now(),))

@@ -1,4 +1,5 @@
 import json
+import re
 from datetime import date, timedelta
 
 import pytest
@@ -140,11 +141,20 @@ def test_upgrading_highlights_only_the_last_days_resumes():
     old, recent, plain = (ingest.add_manual(c, "Engineer") for c in ("Old", "Recent", "Plain"))
     for j in (old, recent):
         ingest.attach_resume(j, f"https://docs.google.com/document/d/{j}")
-    with sqlite3.connect(paths.DB) as con:
+    con = sqlite3.connect(paths.DB)
+    try:
         con.execute("UPDATE jobs SET first_seen='2026-01-01' WHERE id=?", (old,))
-        # A jobs table from before this version. Rebuilt rather than DROP COLUMN, which older SQLite can't do here.
+        # The jobs table from before this version, keys and all. Rebuilt rather than DROP COLUMN, which older SQLite
+        # can't do here.
+        sql = con.execute("SELECT sql FROM sqlite_master WHERE name='jobs'").fetchone()[0]
+        sql = re.sub(r",([ \t]*--[^\n]*)?\n\s*opened_at TEXT DEFAULT ''[^\n]*", "", sql).replace("TABLE jobs", "TABLE old", 1)
+        assert "opened_at" not in sql
         cols = ", ".join(r[1] for r in con.execute("PRAGMA table_info(jobs)") if r[1] != "opened_at")
-        con.executescript(f"CREATE TABLE old AS SELECT {cols} FROM jobs; DROP TABLE jobs; ALTER TABLE old RENAME TO jobs;")
+        con.executescript(f"PRAGMA foreign_keys=OFF; {sql}; INSERT INTO old SELECT {cols} FROM jobs; DROP TABLE jobs; "
+                          "ALTER TABLE old RENAME TO jobs;")
+        con.commit()
+    finally:
+        con.close()
     db.init()
     assert db.job(recent)["opened_at"] == "" and db.job(old)["opened_at"] and db.job(plain)["opened_at"]
 
@@ -152,3 +162,24 @@ def test_upgrading_highlights_only_the_last_days_resumes():
 def test_source_names():
     assert [db.source_label(s) for s in ("linkedin", "upwork", "indeed", "manual", "ladders", "")] == \
         ["LinkedIn", "Upwork", "Indeed", "Added by you", "Ladders", ""]
+
+
+def test_sidebar_count_matches_what_the_pipeline_highlights():
+    strong = ingest.add_manual("Strong", "Engineer")
+    weak = ingest.add_manual("Weak", "Engineer")
+    gone = ingest.add_manual("Gone", "Engineer")
+    for j, score in ((strong, 80), (weak, 40), (gone, 90)):
+        db.update_fields(j, score=score)
+    db.set_status(gone, "rejected")
+    db.set_status(weak, "new")                            # added jobs start out shortlisted
+    assert db.unseen_count() == 1                         # weak new jobs are hidden on the board, closed ones too
+    db.mark_opened(strong)
+    assert db.unseen_count() == 0
+
+
+def test_follow_up_chip_turns_amber_when_due():
+    job = {"status": "applied", "next_date": (date.today() + timedelta(days=3)).isoformat(), "next_step": "Call <Sam>"}
+    assert 'class="chip"' in ui.chips(job) and "due" not in ui.chips(job) and "Call &lt;Sam&gt;" in ui.chips(job)
+    job["next_date"] = date.today().isoformat()
+    assert 'class="chip due"' in ui.chips(job)
+    assert "⏰" not in ui.chips(job | {"status": "rejected"})
