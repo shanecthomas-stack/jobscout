@@ -54,9 +54,43 @@ def test_text_from_postings_is_harmless(results, cfg):
 
 def test_quiet_and_failed_searches(cfg):
     none = {"job_ids": [], "problems": []}
-    assert compose(none, cfg)[0] == "JobScout: nothing new this time"
+    subject, page, _ = compose(none, cfg)
+    assert subject.startswith("JobScout: nothing new (") and "Claude's summary" not in page
     subject, page, _ = compose(none, cfg, RUN | {"status": "failed", "summary": "Not signed in"})
     assert subject == "JobScout: the search didn't finish" and "Not signed in" in page
+
+
+def test_a_run_with_only_weak_jobs_gets_a_short_email(cfg):
+    weak = ingest.import_payload({"jobs": [item("meh", score=30)]})
+    subject, page, _ = compose(weak, cfg)
+    assert subject.startswith("JobScout: nothing new (") and "1 new job" in page and "Claude's summary" not in page
+
+
+def sent(monkeypatch):
+    mails = []
+    monkeypatch.setattr(mailer, "send", lambda subject, page, text, cfg: mails.append((subject, page)))
+    return mails
+
+
+def test_only_new_skips_quiet_runs_but_never_failures(cfg, monkeypatch):
+    mails = sent(monkeypatch)
+    cfg["email"]["only_new"] = True
+    config.save(cfg)
+    none = {"job_ids": [], "problems": []}
+    assert mailer.after_run("scheduled", "/job-scout", RUN, none) == "" and mails == []
+    assert mailer.after_run("scheduled", "/job-scout", RUN | {"status": "failed"}, none) == "Emailed you the results."
+    good = ingest.import_payload({"jobs": [item("good", score=85)]})
+    assert mailer.after_run("scheduled", "/job-scout", RUN, good) == "Emailed you the results." and len(mails) == 2
+
+
+def test_reminders_go_in_the_first_email_of_the_day_only(cfg, monkeypatch):
+    mails = sent(monkeypatch)
+    old = ingest.add_manual("Oldco", "Engineer")
+    db.update_fields(old, next_step="Email Sam", next_date=date.today().isoformat())
+    none = {"job_ids": [], "problems": []}
+    mailer.after_run("scheduled", "/job-scout", RUN, none)
+    mailer.after_run("scheduled", "/job-scout", RUN, none)
+    assert "Email Sam" in mails[0][1] and "Email Sam" not in mails[1][1]
 
 
 def test_reminders(cfg):

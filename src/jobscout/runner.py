@@ -8,7 +8,7 @@ import subprocess
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -31,11 +31,19 @@ def find_claude() -> str | None:
     return None
 
 
-def scan_prompt(cfg: dict[str, Any], dry_run: bool = False) -> str:
+LOOKBACK_MARGIN = timedelta(hours=2)      # scheduled runs look back to the last search, plus this
+
+
+def scan_prompt(cfg: dict[str, Any], dry_run: bool = False, scheduled: bool = False) -> str:
     from . import sources
     r = cfg["run"]
-    args = [f"--max {r['max']}", f"--min-score {r['min_score']}", f"--since {r['since']}",
+    most = r["max"] if dry_run else max(0, min(r["max"], r.get("max_per_day", 10) - db.resumes_today()))
+    args = [f"--max {most}", f"--min-score {r['min_score']}", f"--since {r['since']}",
             f"--sources {','.join(r['sources'] + sources.enabled_ids(cfg))}"]
+    last = db.last_search_start() if scheduled and not dry_run else ""
+    if last:
+        after = max(datetime.fromisoformat(last) - LOOKBACK_MARGIN, datetime.now() - timedelta(days=14))
+        args.append(f"--after {int(after.timestamp())}")
     if cfg["letters"]["auto"]:
         args.append("--letters")
     if dry_run:
@@ -146,7 +154,68 @@ def build_command(claude: str, prompt: str, cfg: dict[str, Any], gated: str = ""
     return cmd
 
 
+LOCK_STALE = timedelta(hours=3)
+
+
+def _alive(pid: int) -> bool:
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return False
+        return True
+    import ctypes
+    k = ctypes.windll.kernel32
+    h = k.OpenProcess(0x1000, False, pid)           # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return False
+    code = ctypes.c_ulong()
+    ok = k.GetExitCodeProcess(h, ctypes.byref(code))
+    k.CloseHandle(h)
+    return bool(ok) and code.value == 259           # STILL_ACTIVE
+
+
+def _lock() -> bool:
+    """One run at a time, also between the app and a scheduled run (a separate process)."""
+    lock = paths.DATA / "run.lock"
+    for _ in range(2):
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                held = json.loads(lock.read_text(encoding="utf-8"))
+                stale = (not _alive(int(held["pid"]))
+                         or datetime.now() - datetime.fromisoformat(held["at"]) > LOCK_STALE)
+            except (OSError, ValueError, KeyError, TypeError):
+                stale = True
+            if not stale:
+                return False
+            lock.unlink(missing_ok=True)
+            continue
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"pid": os.getpid(), "at": datetime.now().isoformat()}, f)
+        return True
+    return False
+
+
+def _unlock() -> None:
+    (paths.DATA / "run.lock").unlink(missing_ok=True)
+
+
 def _execute(run: Run) -> None:
+    if not _lock():
+        run.status = "skipped"
+        run.lines.append(("error", "Another JobScout run was still going, so this one didn't start."))
+        run.run_id = db.start_run(run.kind, run.prompt, "")
+        db.finish_run(run.run_id, "skipped", None, "Skipped: another JobScout run was still going.")
+        return
+    try:
+        _execute_locked(run)
+    finally:
+        _unlock()
+
+
+def _execute_locked(run: Run) -> None:
     global _current
     cfg = config.load()
     claude = find_claude()
@@ -197,7 +266,7 @@ def _execute(run: Run) -> None:
     else:
         run.status = "failed"
     summary = (run.result or "")[:4000]
-    db.finish_run(run.run_id, run.status, code, summary)
+    db.finish_run(run.run_id, run.status, code, summary, resumes=int(stats.get("resumes") or 0))
     if run.status != "cancelled":
         _email(run, summary, stats)
 

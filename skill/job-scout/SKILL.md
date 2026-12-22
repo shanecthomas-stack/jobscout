@@ -1,7 +1,7 @@
 ---
 name: job-scout
 description: Find new job postings that fit the user's experience and requirements (Gmail job-alert emails, Upwork, Indeed), score them, write a tailored résumé for each strong match from their master work history into Google Drive, and hand everything to the JobScout app. Also builds or rebuilds one résumé on request. Never submits applications or sends email. Use when the user runs /job-scout or the JobScout app or a scheduled task invokes it.
-argument-hint: "[--dry-run] [--max 5] [--since 2d] [--sources gmail,upwork,indeed,custom:<id>] [--min-score 70] [--letters] | --build <request.json> | --import <request.json> | --letter <request.json>"
+argument-hint: "[--dry-run] [--max 5] [--since 2d] [--after <unix time>] [--sources gmail,upwork,indeed,custom:<id>] [--min-score 70] [--letters] | --build <request.json> | --import <request.json> | --letter <request.json>"
 disable-model-invocation: true
 ---
 
@@ -59,8 +59,10 @@ file tools (Read, Grep, Write, Edit) for everything; don't write scripts.
 
 ## Settings
 
-Defaults: `--since 2d` (on a scheduled run use the time since `lastRun` plus 1 day), `--max 5`, `--min-score 70`,
-`--sources gmail,upwork`. `--dry-run`: find and score but write nothing (no Drive, no inbox, no state); report what
+Defaults: `--since 2d`, `--max 5`, `--min-score 70`,
+`--sources gmail,upwork`. `--after <unix time>` (scheduled runs): look only at alert emails received after that
+moment, with `after:<unix time>` in the Gmail query in place of `newer_than`. `--max 0`: today's résumé limit is
+reached, so tailor nothing; still find, score and list the best as next up. `--dry-run`: find and score but write nothing (no Drive, no inbox, no state); report what
 would have been done. `--build <file>`: build mode. `--import <file>`: import mode. `--letter <file>`: letter mode
 (see below for each). `--letters`: also write a cover letter for every job you tailor a résumé for.
 

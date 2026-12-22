@@ -2,16 +2,20 @@
 from __future__ import annotations
 
 import filecmp
+import json
 import os
 import shutil
 import subprocess
 import sys
+import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import paths, runner
+from . import paths, runner, schedule
 
-TASK_NAME = "JobScout daily run"
+TASK_NAME = "JobScout daily run"           # the single task of versions before repeating runs
+_info_cache: dict[str, Any] = {"at": 0.0, "tasks": None}
 CREATE_NO_WINDOW = runner.CREATE_NO_WINDOW
 
 
@@ -25,37 +29,55 @@ def _pythonw() -> str:
     return str(w if w.exists() else exe)
 
 
-def schedule_set(time_hhmm: str, days: list[str]) -> tuple[bool, str]:
+def schedule_apply(s: dict[str, Any]) -> tuple[bool, str]:
+    """Replace JobScout's tasks with one per group of days that share a plan."""
     if os.name != "nt":
         return False, "Scheduling is supported on Windows only for now."
-    if not days:
-        return False, "Pick at least one day."
-    tr = f'"{_pythonw()}" -m jobscout run --scheduled'
-    args = ["schtasks", "/Create", "/F", "/TN", TASK_NAME, "/TR", tr, "/ST", time_hhmm]
-    args += ["/SC", "DAILY"] if len(days) == 7 else ["/SC", "WEEKLY", "/D", ",".join(days)]
-    r = _sh(args)
-    return r.returncode == 0, (r.stdout or r.stderr).strip()
+    command = f'"{_pythonw()}" -m jobscout run --scheduled'
+    made = [schedule.task_args(g, command) for g in schedule.groups(s)]       # checks the plan before changing anything
+    ok, msg = schedule_clear()
+    if not ok:
+        return False, msg
+    for args in made:
+        r = _sh(args)
+        if r.returncode != 0:
+            return False, (r.stderr or r.stdout).strip()
+    return True, ""
 
 
 def schedule_clear() -> tuple[bool, str]:
+    """Delete every JobScout task, including the single one of older versions."""
+    _info_cache["tasks"] = None
     if os.name != "nt":
         return True, ""
-    r = _sh(["schtasks", "/Delete", "/F", "/TN", TASK_NAME])
-    return r.returncode == 0 or "cannot find" in (r.stderr or "").lower(), (r.stdout or r.stderr).strip()
+    for t in {t["name"] for t in tasks(fresh=True)} | {TASK_NAME}:
+        r = _sh(["schtasks", "/Delete", "/F", "/TN", t])
+        if r.returncode != 0 and "cannot find" not in (r.stderr or "").lower():
+            return False, (r.stderr or r.stdout).strip()
+    _info_cache["tasks"] = None
+    return True, ""
 
 
-def schedule_info() -> dict[str, str]:
+def tasks(fresh: bool = False) -> list[dict[str, Any]]:
+    """JobScout's Windows tasks with their next and last run. Takes a second or two, so the result is kept 30 s."""
     if os.name != "nt":
-        return {}
-    r = _sh(["schtasks", "/Query", "/TN", TASK_NAME, "/V", "/FO", "LIST"])
-    if r.returncode != 0:
-        return {}
-    info = {}
-    for line in r.stdout.splitlines():
-        if ":" in line:
-            k, v = line.split(":", 1)
-            info[k.strip()] = v.strip()
-    return info
+        return []
+    if not fresh and _info_cache["tasks"] is not None and time.time() - _info_cache["at"] < 30:
+        return _info_cache["tasks"]
+    script = ("Get-ScheduledTask -TaskName 'JobScout*' -ErrorAction SilentlyContinue | ForEach-Object { "
+              "$i = $_ | Get-ScheduledTaskInfo; [pscustomobject]@{ name = $_.TaskName; state = [string]$_.State; "
+              "next = if ($i.NextRunTime) { $i.NextRunTime.ToString('s') } else { '' }; "
+              "last = if ($i.LastRunTime -and $i.LastRunTime.Year -gt 2000) { $i.LastRunTime.ToString('s') } else { '' }; "
+              "result = $i.LastTaskResult } } | ConvertTo-Json -Compress")
+    r = _sh(["powershell", "-NoProfile", "-NonInteractive", "-Command", script])
+    try:
+        data = json.loads(r.stdout or "[]") if r.returncode == 0 else []
+    except ValueError:
+        data = []
+    found = [data] if isinstance(data, dict) else [t for t in data if isinstance(t, dict)]
+    _info_cache.update(at=time.time(), tasks=found)
+    return found
+
 
 
 def skill_status() -> str:

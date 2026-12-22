@@ -16,6 +16,7 @@ src/jobscout/
   importer.py   work-history import: draft, review, apply, backups
   runner.py     runs `claude -p "/job-scout ..."` in the background and streams its progress
   safe.py       sanitizes posting text and links before display
+  schedule.py   when scheduled searches run, and the Windows tasks that start them
   system.py     Task Scheduler, skill install, setup check
   paths.py      where everything lives
 skill/job-scout/   the Claude Code skill (copied to ~/.claude/skills/job-scout by `jobscout setup`)
@@ -35,7 +36,10 @@ The app never calls Gmail, Drive or Upwork itself; Claude Code does, through the
 4. When the run ends (and at every app start) the app imports the inbox into SQLite and moves the files to
    `inbox/processed/`. Imports never overwrite the user's status or notes.
 
-Scheduled runs use Windows Task Scheduler: `pythonw -m jobscout run --scheduled`.
+Scheduled runs use Windows Task Scheduler: `pythonw -m jobscout run --scheduled`. Days that share a plan are one task
+(`JobScout run (Mon-Fri)`) that repeats with the task's own repetition; Save schedule replaces every `JobScout*` task.
+A scheduled run looks back to the start of the last search plus two hours (`--after`). `run.lock` in the data folder
+keeps the app and a scheduled run from searching at the same time.
 
 ## Run from source
 

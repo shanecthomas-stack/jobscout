@@ -28,7 +28,7 @@ def main() -> None:
     if a.cmd == "run":
         from . import runner
         sys.exit(runner.run_blocking("scheduled" if a.scheduled else "manual",
-                                     runner.scan_prompt(config.load(), dry_run=a.dry_run)))
+                                     runner.scan_prompt(config.load(), dry_run=a.dry_run, scheduled=a.scheduled)))
     if a.cmd == "setup":
         from . import paths, system
         system.install_skill()

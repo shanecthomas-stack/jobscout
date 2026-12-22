@@ -1,7 +1,7 @@
-# Removes the JobScout app, shortcuts and scheduled task. Keeps your data folder unless you pass -RemoveData.
+# Removes the JobScout app, shortcuts and scheduled tasks. Keeps your data folder unless you pass -RemoveData.
 param([switch]$RemoveData)
 $Target = Join-Path $env:LOCALAPPDATA 'Programs\JobScout'
-schtasks /Delete /F /TN "JobScout daily run" 2>$null | Out-Null
+Get-ScheduledTask -TaskName 'JobScout*' -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false
 Remove-Item (Join-Path ([Environment]::GetFolderPath('Desktop')) 'JobScout.lnk') -ErrorAction SilentlyContinue
 Remove-Item (Join-Path ([Environment]::GetFolderPath('Programs')) 'JobScout.lnk') -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force $Target -ErrorAction SilentlyContinue

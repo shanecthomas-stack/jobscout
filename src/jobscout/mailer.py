@@ -22,6 +22,7 @@ from .mailhook import SEND
 WHEN = {"off": "Never", "scheduled": "After scheduled searches", "all": "After every search"}
 EMAIL = paths.OUTBOX / "email.json"
 SETTINGS = paths.OUTBOX / "settings.json"
+STATE = paths.DATA / "email-state.json"         # the day reminders were last emailed
 HOOK = Path(__file__).with_name("mailhook.py")
 TIMEOUT = 150
 E = html.escape
@@ -56,11 +57,31 @@ def after_run(kind: str, prompt: str, result: dict[str, Any], stats: dict[str, A
     cfg = config.load()
     if not wanted(kind, prompt, cfg):
         return ""
+    jobs = [j for i in stats["job_ids"] if (j := db.job(i))]
+    if result["status"] == "done" and cfg["email"].get("only_new") and not news(jobs, cfg):
+        return ""                                       # nothing new, and the user only wants news (failures still go)
+    reminders = reminders_due()
     try:
-        send(*compose(result, [j for i in stats["job_ids"] if (j := db.job(i))], stats["problems"], cfg), cfg)
-        return "Emailed you the results."
+        send(*compose(result, jobs, stats["problems"], cfg, reminders=reminders), cfg)
     except MailError as e:
         return f"The results email wasn't sent. {e}"
+    if reminders:
+        STATE.write_text(json.dumps({"reminders": date.today().isoformat()}), encoding="utf-8")
+    return "Emailed you the results."
+
+
+def news(jobs: list[dict[str, Any]], cfg: dict[str, Any]) -> bool:
+    """Whether a search found something worth an email: a new résumé or a good match."""
+    built, good, _, _ = split(jobs, cfg)
+    return bool(built or good)
+
+
+def reminders_due() -> bool:
+    """Next steps and unused résumés go in the first email of the day only, so frequent runs don't repeat them."""
+    try:
+        return json.loads(STATE.read_text(encoding="utf-8")).get("reminders") != date.today().isoformat()
+    except (OSError, ValueError, AttributeError):
+        return True
 
 
 def send_test() -> None:
@@ -75,15 +96,23 @@ def send_test() -> None:
 
 # ───────────────────────────── writing the email ─────────────────────────────
 
-def compose(run: dict[str, Any], jobs: list[dict[str, Any]], problems: list[str], cfg: dict[str, Any]) -> tuple[str, str, str]:
-    """Subject, HTML and plain text. Everything from a job posting is escaped, and only web links become links."""
-    ok = run["status"] == "done"
+def split(jobs: list[dict[str, Any]], cfg: dict[str, Any]) -> tuple[list, list, list, int]:
+    """Résumés built, good matches without one, skipped jobs, and how many others scored lower."""
     by_score = sorted(jobs, key=lambda j: -(j.get("score") or 0))
     skipped = [j for j in by_score if j["status"] == "skipped" or j.get("decision") == "skip"]
     built = [j for j in by_score if j.get("resume_url") and j not in skipped]
     rest = [j for j in by_score if j not in built and j not in skipped]
     good = [j for j in rest if (j.get("score") or 0) >= cfg["run"]["min_score"]]
-    minor = len(rest) - len(good)
+    return built, good, skipped, len(rest) - len(good)
+
+
+def compose(run: dict[str, Any], jobs: list[dict[str, Any]], problems: list[str], cfg: dict[str, Any],
+            reminders: bool = True) -> tuple[str, str, str]:
+    """Subject, HTML and plain text. Everything from a job posting is escaped, and only web links become links.
+    A run with nothing new gets a short email; reminders are left out when they were already sent today."""
+    ok = run["status"] == "done"
+    built, good, skipped, minor = split(jobs, cfg)
+    quiet = ok and not built and not good
     ids = {j["id"] for j in jobs}
     everything = db.jobs()
     waiting = [j for j in everything if j["status"] == "resume_ready" and j["id"] not in ids]
@@ -96,11 +125,12 @@ def compose(run: dict[str, Any], jobs: list[dict[str, Any]], problems: list[str]
         top = built[0]
         score = f" ({top['score']})" if top.get("score") is not None else ""
         headline = f"{_n(len(built), 'résumé')} ready, top match {top.get('company') or top.get('title')}{score}"
-    elif jobs:
-        headline = f"{_n(len(jobs), 'new job')}, no new résumés"
+    elif good:
+        headline = f"{len(good)} good match{'' if len(good) == 1 else 'es'}, no new résumés"
     else:
-        headline = "nothing new this time"
-    subject = " ".join(f"JobScout: {headline}".split())[:150]
+        headline = "nothing new"
+    at = f" ({_clock(run.get('started_at'))})" if quiet and run.get("started_at") else ""
+    subject = " ".join(f"JobScout: {headline}{at}".split())[:150]
 
     facts = [("Status", "Finished" if ok else "Failed" if run["status"] == "failed" else run["status"].title()),
              ("Started", _time(run.get("started_at"))), ("Took", _took(run.get("started_at"), run.get("finished_at"))),
@@ -119,15 +149,15 @@ def compose(run: dict[str, Any], jobs: list[dict[str, Any]], problems: list[str]
                 "its résumé.</p>", _ul(_line(j) for j in good[:10]), _more(len(good) - 10)]
     if problems:
         out += [_h("Problems during the search"), _ul(E(p) for p in problems[:8])]
-    if skipped:
+    if skipped and not quiet:
         out += [_h(f"Skipped ({len(skipped)})"), _ul(f"{E(_name(j))}: {E(j.get('reason') or 'no reason given')}"
                                                       for j in skipped[:8]), _more(len(skipped) - 8)]
-    if due:
+    if due and reminders:
         out += [_h("Next steps due"), _ul(f"{E(_name(j))}: {E(j.get('next_step') or 'follow up')} ({E(j['next_date'][:10])})"
                                           for j in due[:10])]
-    if waiting:
+    if waiting and reminders:
         out += [_h("Earlier résumés you haven't used yet"), _ul(_line(j) for j in waiting[:8]), _more(len(waiting) - 8)]
-    if ok and run.get("summary"):
+    if ok and run.get("summary") and not quiet:
         out += [_h("Claude's summary"), _markdown(run["summary"])]
     page = ("<div style='font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.45;color:#111827;max-width:680px'>"
             + "\n".join(x for x in out if x)
@@ -144,6 +174,10 @@ def _n(count: int, word: str) -> str:
 
 def _name(j: dict[str, Any]) -> str:
     return " – ".join(x for x in (j.get("company"), j.get("title")) if x) or "Untitled job"
+
+
+def _clock(s: str) -> str:
+    return f"{datetime.fromisoformat(s):%I:%M %p}".lstrip("0")
 
 
 def _time(s: str | None) -> str:

@@ -31,11 +31,14 @@ RETIRED_TOOLS = {"Write", "Edit", "Bash(python:*)", "Bash(py:*)", "Bash(uv run:*
                  "mcp__claude_ai_Google_Drive__update_file"}
 
 DEFAULTS: dict[str, Any] = {
-    "run": {"max": 5, "min_score": 70, "since": "2d", "sources": ["gmail", "upwork"]},
-    "schedule": {"enabled": False, "time": "07:30", "days": ["MON", "TUE", "WED", "THU", "FRI"]},
+    "run": {"max": 5, "max_per_day": 10, "min_score": 70, "since": "2d", "sources": ["gmail", "upwork"]},
+    # start/repeat (hours, 0 = once)/until apply to the ticked days, or per_day uses "day": {"MON": {...}, ...}
+    "schedule": {"enabled": False, "days": ["MON", "TUE", "WED", "THU", "FRI"], "start": "07:30", "repeat": 0,
+                 "until": "19:00", "per_day": False, "day": {}},
     "app": {"native_window": True, "claude_path": "", "model": ""},
     "custom_sources": [],                                 # websites, connectors and alert senders the user added
-    "email": {"when": "off", "to": ""},                 # when: off | scheduled | all; to: empty = résumé header
+    # when: off | scheduled | all; to: empty = résumé header; only_new: skip runs with nothing new (failures still go)
+    "email": {"when": "off", "to": "", "only_new": False},
     "letters": {"default": "none", "auto": False},      # default: none | mine | ai; auto: one with every résumé
     "allowed_tools": DEFAULT_TOOLS,
     "tools_version": TOOLS_VERSION,
@@ -64,10 +67,19 @@ def _upgrade_tools(saved: dict[str, Any]) -> dict[str, Any]:
     return saved | {"allowed_tools": tools, "tools_version": TOOLS_VERSION}
 
 
+def _upgrade_schedule(saved: dict[str, Any]) -> dict[str, Any]:
+    """Before repeating runs, a schedule had one "time"; it becomes the start."""
+    s = saved.get("schedule")
+    if isinstance(s, dict) and "time" in s:
+        s = {k: v for k, v in s.items() if k != "time"} | {"start": s.get("start", s["time"])}
+        saved = saved | {"schedule": s}
+    return saved
+
+
 def load() -> dict[str, Any]:
     if paths.SETTINGS.exists():
         try:
-            return _merge(DEFAULTS, _upgrade_tools(json.loads(paths.SETTINGS.read_text(encoding="utf-8"))))
+            return _merge(DEFAULTS, _upgrade_schedule(_upgrade_tools(json.loads(paths.SETTINGS.read_text(encoding="utf-8")))))
         except (json.JSONDecodeError, OSError):
             pass
     return json.loads(json.dumps(DEFAULTS))

@@ -23,7 +23,8 @@ strong match from your real work history, and JobScout keeps your whole search i
 - **Keeps the prep in one place.** For each job: why it fits, gaps to address, talking points, red flags, your own
   notes, the next step and its date, a timeline, and a preview of every résumé version.
 - **Rebuilds a résumé on request.** Tell Claude "lead with the payments work, keep it to one page" and get a new version.
-- **Runs on a schedule** (for example every weekday at 7:30) even when the app is closed.
+- **Runs on a schedule** (for example every 4 hours on weekdays from 7:30, and once on Saturday) even when the app is
+  closed, with a daily limit on new résumés.
 
 **It never applies for you or sends anything.** You review and submit every application yourself.
 

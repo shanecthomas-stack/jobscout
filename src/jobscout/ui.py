@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import difflib
 import html
+import json
 import os
 import subprocess
 from datetime import date, datetime
@@ -12,7 +13,7 @@ from urllib.parse import urlsplit, quote
 
 from nicegui import app, run as background, ui
 
-from . import apply, config, db, importer, ingest, letters, mailer, paths, runner, safe, sources, system, theme
+from . import apply, config, db, importer, ingest, letters, mailer, paths, runner, safe, schedule, sources, system, theme
 
 E = html.escape
 NAV = [("dashboard", "space_dashboard", "Dashboard", "/"), ("board", "view_kanban", "Pipeline", "/board"),
@@ -166,9 +167,18 @@ def run_badge() -> None:
                     ui.label(fmt_date(r["started_at"])).classes("text-sm")
             else:
                 ui.label("No runs yet").classes("text-sm")
-            info = system.schedule_info()
-            if info.get("Next Run Time") and info["Next Run Time"] != "N/A":
-                ui.label(f"Next: {info['Next Run Time']}").classes("muted text-xs q-mt-xs")
+            nxt = next_scheduled()
+            if nxt:
+                ui.label(f"Next: {nxt:%a} {schedule.nice(nxt.hour * 60 + nxt.minute)}").classes("muted text-xs q-mt-xs")
+
+
+def next_scheduled() -> datetime | None:
+    """The next scheduled search, from the saved schedule (asking Windows takes a second or two)."""
+    s = config.load()["schedule"]
+    try:
+        return (schedule.upcoming(s, count=1) or [None])[0] if s["enabled"] else None
+    except schedule.ScheduleError:
+        return None
 
 
 def run_buttons() -> None:
@@ -1491,13 +1501,16 @@ def search_settings(cfg: dict[str, Any]) -> None:
         ui.label("Each run").classes("section-h")
         with ui.row().classes("gap-6 items-end"):
             mx = ui.number("Most résumés per run", value=r["max"], min=0, max=20).props("outlined dense").classes("w-48")
+            mpd = ui.number("Most résumés per day", value=r.get("max_per_day", 10), min=0, max=50) \
+                .props("outlined dense").classes("w-48").tooltip("Counts résumés built by searches today, scheduled or not")
             ms = ui.number("Build résumés for scores of at least", value=r["min_score"], min=0, max=100) \
                 .props("outlined dense").classes("w-64")
             since = ui.select({"1d": "1 day", "2d": "2 days", "3d": "3 days", "7d": "1 week", "14d": "2 weeks"},
                               value=r["since"], label="Look back in email").props("outlined dense").classes("w-48")
 
         def save() -> None:
-            cfg["run"] = {"max": int(mx.value or 0), "min_score": int(ms.value or 0), "since": since.value,
+            cfg["run"] = {"max": int(mx.value or 0), "max_per_day": int(mpd.value or 0), "min_score": int(ms.value or 0),
+                          "since": since.value,
                           "sources": cfg["run"]["sources"]}       # switched in the list above, saved right away
             config.save(cfg)
             ui.notify("Search settings saved", type="positive")
@@ -1714,7 +1727,14 @@ def email_settings(cfg: dict[str, Any]) -> None:
         ui.label("Email yourself what a search found: the résumés with their Google Docs links, other good matches, what was "
                  "skipped and why, and anything that went wrong. It's sent from your own Gmail, even when this window is "
                  "closed.").classes("muted")
-        when = ui.select(mailer.WHEN, value=cfg["email"]["when"], label="Send the results").props("outlined dense").classes("w-72")
+        with ui.row().classes("gap-4 items-end"):
+            when = ui.select(mailer.WHEN, value=cfg["email"]["when"], label="Send the results").props("outlined dense") \
+                .classes("w-72")
+            only_new = ui.select({False: "Every run (a short note when nothing's new)",
+                                  True: "Only when there's something new"}, value=bool(cfg["email"].get("only_new")),
+                                 label="Which runs").props("outlined dense").classes("w-80")
+        ui.label("A search that fails is always emailed. Next steps and unused résumés are included once a day.") \
+            .classes("muted text-sm")
         to = ui.input("Send to", value=mailer.address(cfg)).props("outlined dense").classes("w-96")
         ui.label("Needs the Gmail connector. A separate Claude session does the sending, and it can only send JobScout's own "
                  "email to this address.").classes("muted text-sm")
@@ -1723,7 +1743,7 @@ def email_settings(cfg: dict[str, Any]) -> None:
             if not mailer.valid((to.value or "").strip()) and (when.value != "off" or to.value):
                 ui.notify("Enter one email address, such as you@gmail.com.", type="warning")
                 return False
-            cfg["email"] = {"when": when.value, "to": (to.value or "").strip()}
+            cfg["email"] = {"when": when.value, "to": (to.value or "").strip(), "only_new": bool(only_new.value)}
             config.save(cfg)
             return True
 
@@ -1748,44 +1768,120 @@ def email_settings(cfg: dict[str, Any]) -> None:
 
 
 def schedule_settings(cfg: dict[str, Any]) -> None:
-    s = cfg["schedule"]
-    with ui.card().classes("glass w-full q-pa-lg gap-4"):
-        ui.label("Run Job Scout automatically. Windows runs it in the background at this time, even when the app "
-                 "is closed (your computer needs to be on and you need to be signed in).").classes("muted")
-        enabled = ui.switch("Run automatically", value=s["enabled"])
-        with ui.row().classes("items-center gap-6"):
-            t = ui.input("Time", value=s["time"]).props("outlined dense mask=time").classes("w-32")
-            with t.add_slot("append"):
-                with ui.icon("access_time").classes("cursor-pointer"):
-                    with ui.menu():
-                        ui.time().bind_value(t).props("dark format24h")
-            days = ui.toggle(DAYS, value=None).props("no-caps unelevated toggle-color=primary").style("display:none")
-            chosen = set(s["days"])
-            day_row = ui.row().classes("gap-1")
+    s = json.loads(json.dumps(cfg["schedule"]))           # edited here, saved with Save schedule
 
-            def draw_days() -> None:
-                day_row.clear()
-                with day_row:
-                    for d in DAYS:
-                        ui.button(d.title()[:3], on_click=lambda _, d=d: (chosen.symmetric_difference_update({d}), draw_days())) \
-                            .props(f"{'unelevated color=primary' if d in chosen else 'outline color=grey-7'} no-caps dense") \
+    def split_days(on: bool) -> None:
+        """Setting each day separately starts from what the shared plan showed."""
+        if on:
+            s["day"] = {d: {"on": d in s["days"], "start": s["start"], "repeat": s["repeat"], "until": s["until"]}
+                        for d in schedule.DAYS}
+        else:
+            s["days"] = [d for d in schedule.DAYS if s["day"].get(d, {}).get("on")] or s["days"]
+        s["per_day"] = on
+        plan.refresh()
+        preview.refresh()
+
+    def time_input(label: str, value: str, on: Callable[[str], None]) -> Any:
+        t = ui.input(label, value=value, on_change=lambda e: on(e.value)).props("outlined dense mask=time").classes("w-28")
+        with t.add_slot("append"):
+            with ui.icon("access_time").classes("cursor-pointer"):
+                with ui.menu():
+                    ui.time().bind_value(t).props("dark format24h")
+        return t
+
+    def repeat_select(value: int, on: Callable[[int], None]) -> Any:
+        return ui.select(schedule.REPEATS, value=value, label="Repeat", on_change=lambda e: on(int(e.value))) \
+            .props("outlined dense options-dense").classes("w-44")
+
+    with ui.card().classes("glass w-full q-pa-lg gap-4"):
+        ui.label("Search automatically. Windows starts each search in the background, even when this window is closed. "
+                 "Your PC needs to be on and awake, and you need to be signed in.").classes("muted")
+        enabled = ui.switch("Search automatically", value=cfg["schedule"]["enabled"], on_change=lambda e: preview.refresh())
+
+        @ui.refreshable
+        def plan() -> None:
+            ui.switch("Set each day separately", value=s["per_day"], on_change=lambda e: split_days(e.value))
+            if not s["per_day"]:
+                with ui.row().classes("gap-1"):
+                    for d in schedule.DAYS:
+                        ui.button(schedule.DAY_NAMES[d], on_click=lambda _, d=d: toggle_day(d)) \
+                            .props(f"{'unelevated color=primary' if d in s['days'] else 'outline color=grey-7'} no-caps dense") \
                             .classes("q-px-sm").style("border-radius:10px;min-width:48px")
-            draw_days()
-            del days
+                with ui.row().classes("items-center gap-4"):
+                    time_input("Start at", s["start"], lambda v: change(s, start=v))
+                    repeat_select(s["repeat"], lambda v: (change(s, repeat=v), plan.refresh()))
+                    if s["repeat"]:
+                        time_input("Until", s["until"], lambda v: change(s, until=v))
+                return
+            for d in schedule.DAYS:
+                row = s["day"][d]
+                with ui.row().classes("items-center gap-4 no-wrap"):
+                    ui.switch(schedule.DAY_NAMES[d], value=row["on"],
+                              on_change=lambda e, r=row: (r.update(on=e.value), plan.refresh(), preview.refresh())) \
+                        .classes("w-24")
+                    if row["on"]:
+                        time_input("Start at", row["start"], lambda v, r=row: change(r, start=v))
+                        repeat_select(row["repeat"], lambda v, r=row: (change(r, repeat=v), plan.refresh()))
+                        if row["repeat"]:
+                            time_input("Until", row["until"], lambda v, r=row: change(r, until=v))
+            ui.button("Copy Monday to Tue–Fri", icon="content_copy", on_click=copy_monday).props("flat dense no-caps") \
+                .classes("ghost-btn")
+
+        def toggle_day(d: str) -> None:
+            s["days"] = [x for x in schedule.DAYS if (x in s["days"]) != (x == d)]
+            plan.refresh()
+            preview.refresh()
+
+        def change(target: dict[str, Any], **values: Any) -> None:
+            target.update(values)
+            preview.refresh()
+
+        def copy_monday() -> None:
+            for d in ("TUE", "WED", "THU", "FRI"):
+                s["day"][d] = dict(s["day"]["MON"])
+            plan.refresh()
+            preview.refresh()
+
+        plan()
+
+        @ui.refreshable
+        def preview() -> None:
+            with ui.column().classes("gap-1 q-mt-sm"):
+                try:
+                    lines = schedule.summary(s)
+                    soon = schedule.upcoming(s)
+                except schedule.ScheduleError as e:
+                    ui.label(str(e)).classes("text-warning")
+                    return
+                for ln in lines[:-1]:
+                    ui.label(ln).classes("text-sm")
+                ui.label(lines[-1]).classes("muted text-sm")
+                if enabled.value and soon:
+                    ui.label("Next: " + ", ".join(f"{t:%a} {schedule.nice(t.hour * 60 + t.minute)}" for t in soon)) \
+                        .classes("muted text-sm")
+        preview()
         info = ui.label("").classes("muted text-sm")
 
         def show_info() -> None:
-            i = system.schedule_info()
-            info.text = (f"Scheduled. Next run: {i.get('Next Run Time', '?')} · Last result: {i.get('Last Result', '?')}"
-                         if i else "Not scheduled.")
+            found = system.tasks(fresh=True)
+            info.text = ("In Windows: " + "; ".join(f"{t['name']}" + (f", next {datetime.fromisoformat(t['next']):%a %I:%M %p}"
+                                                                     if t.get("next") else "") for t in found)
+                         if found else "Nothing is scheduled in Windows.")
         show_info()
 
         def save() -> None:
-            ordered = [d for d in DAYS if d in chosen]
-            cfg["schedule"] = {"enabled": enabled.value, "time": t.value or "07:30", "days": ordered}
+            out = {**s, "enabled": enabled.value}
+            try:
+                if out["enabled"]:
+                    schedule.groups(out)
+            except schedule.ScheduleError as e:
+                ui.notify(str(e), type="warning")
+                return
+            cfg["schedule"] = out
             config.save(cfg)
-            ok, msg = (system.schedule_set(cfg["schedule"]["time"], ordered) if enabled.value else system.schedule_clear())
-            ui.notify("Schedule saved" if ok else f"Windows said: {msg}", type="positive" if ok else "negative")
+            ok, msg = system.schedule_apply(out) if out["enabled"] else system.schedule_clear()
+            ui.notify("Schedule saved" if ok else f"Windows said: {msg}", type="positive" if ok else "negative",
+                      multi_line=True)
             show_info()
             run_badge.refresh()
         with ui.row().classes("w-full justify-end"):

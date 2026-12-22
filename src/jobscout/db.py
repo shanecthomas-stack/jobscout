@@ -57,7 +57,8 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE TABLE IF NOT EXISTS runs (
     id INTEGER PRIMARY KEY,
     started_at TEXT, finished_at TEXT, kind TEXT, prompt TEXT,
-    status TEXT, exit_code INTEGER, log_path TEXT, summary TEXT DEFAULT ''
+    status TEXT, exit_code INTEGER, log_path TEXT, summary TEXT DEFAULT '',
+    resumes INTEGER DEFAULT 0         -- résumés this run built (for the daily limit)
 );
 CREATE INDEX IF NOT EXISTS ix_jobs_status ON jobs(status);
 CREATE INDEX IF NOT EXISTS ix_events_job ON events(job_id);
@@ -87,6 +88,8 @@ def init() -> None:
         con.executescript(SCHEMA)
         if "application" not in {r["name"] for r in con.execute("PRAGMA table_info(jobs)")}:      # added after 0.1.0
             con.execute("ALTER TABLE jobs ADD COLUMN application TEXT DEFAULT '{}'")
+        if "resumes" not in {r["name"] for r in con.execute("PRAGMA table_info(runs)")}:          # added in 0.3
+            con.execute("ALTER TABLE runs ADD COLUMN resumes INTEGER DEFAULT 0")
         if "opened_at" not in {r["name"] for r in con.execute("PRAGMA table_info(jobs)")}:        # added in 0.3
             con.execute("ALTER TABLE jobs ADD COLUMN opened_at TEXT DEFAULT ''")
             # Only the last day's résumés start out highlighted, not everything found before this version.
@@ -229,10 +232,28 @@ def start_run(kind: str, prompt: str, log_path: str) -> int:
         return int(cur.lastrowid)
 
 
-def finish_run(run_id: int, status: str, exit_code: int | None, summary: str = "") -> None:
+def finish_run(run_id: int, status: str, exit_code: int | None, summary: str = "", resumes: int = 0) -> None:
     with connect() as con:
-        con.execute("UPDATE runs SET finished_at=?, status=?, exit_code=?, summary=? WHERE id=?",
-                    (now(), status, exit_code, summary, run_id))
+        con.execute("UPDATE runs SET finished_at=?, status=?, exit_code=?, summary=?, resumes=? WHERE id=?",
+                    (now(), status, exit_code, summary, resumes, run_id))
+
+
+SEARCHES = ("scheduled", "manual")
+
+
+def resumes_today() -> int:
+    """Résumés built by searches today, for Most résumés per day."""
+    with connect() as con:
+        return con.execute("SELECT COALESCE(SUM(resumes), 0) FROM runs WHERE kind IN (?, ?) AND started_at >= ?",
+                           (*SEARCHES, date.today().isoformat())).fetchone()[0]
+
+
+def last_search_start() -> str:
+    """When the last finished search that wasn't a dry run started, or ''."""
+    with connect() as con:
+        r = con.execute("SELECT started_at FROM runs WHERE kind IN (?, ?) AND status='done' AND prompt NOT LIKE "
+                        "'%--dry-run%' ORDER BY started_at DESC LIMIT 1", SEARCHES).fetchone()
+        return r[0] if r else ""
 
 
 def note_run(run_id: int, text: str) -> None:
