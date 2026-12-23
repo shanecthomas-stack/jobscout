@@ -123,7 +123,7 @@ def _keep(pin_id: int, name: str, ext: str, content: bytes) -> None:
     dest.write_bytes(content)
     if old and old != dest.resolve():
         old.unlink(missing_ok=True)
-    _set(pin_id, file=dest.relative_to(paths.DATA).as_posix())
+    _set(pin_id, file=dest.resolve().relative_to(paths.DATA.resolve()).as_posix())
 
 
 def _set(pin_id: int, **values: Any) -> None:

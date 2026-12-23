@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from jobscout import apply, db, ingest, paths, pinned, runner
+from jobscout import apply, db, ingest, paths, pinned, runner, ui
 
 DOC = "https://docs.google.com/document/d/"
 SRC, NEW, FOLDER = "s" * 30, "n" * 30, "f" * 30
@@ -59,6 +59,13 @@ def test_pinning_copies_the_doc_into_its_own_folder(job, drive):
     assert drive[1] == (pinned.COPY, {"fileId": SRC, "title": "Ad tech", "parentId": FOLDER})
     pinned._copy(pin(job, "Second"))
     assert sum(g.get("contentMimeType") == pinned.FOLDER_TYPE for _, g in drive) == 1       # one folder, remembered
+
+
+def test_local_copies_can_be_previewed(job):
+    """Also when the data folder is reached through a link or a short name, as on GitHub's machines."""
+    p = pinned.get(pin(job))
+    assert ui.resume_src(str(pinned.local_file(p))) == "/resume-files/_pinned/Ad%20tech/Ad%20tech.html"
+    assert ui.resume_src(str(pinned.local_version(job["id"], db.resumes(job["id"])[0]))) == "/resume-files/acme/v1.html"
 
 
 def test_your_own_file_is_uploaded_unchanged(drive):

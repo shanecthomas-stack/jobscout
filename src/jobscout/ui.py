@@ -31,7 +31,7 @@ def resume_src(html_path: str) -> str:
     p = Path(html_path)
     if p.is_absolute():
         try:
-            p = p.relative_to(paths.RESUMES)
+            p = p.resolve().relative_to(paths.RESUMES.resolve())
         except ValueError:
             return ""
     else:
