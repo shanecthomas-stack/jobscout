@@ -16,6 +16,7 @@ src/jobscout/
   importer.py   work-history import: draft, review, apply, backups
   runner.py     runs `claude -p "/job-scout ..."` in the background and streams its progress
   safe.py       sanitizes posting text and links before display
+  pinned.py     résumés pinned for reuse: the copies here and on Drive, and using one for a job
   schedule.py   when scheduled searches run, and the Windows tasks that start them
   system.py     Task Scheduler, skill install, setup check
   paths.py      where everything lives

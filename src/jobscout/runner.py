@@ -51,8 +51,9 @@ def scan_prompt(cfg: dict[str, Any], dry_run: bool = False, scheduled: bool = Fa
     return "/job-scout " + " ".join(args)
 
 
-def build_request(job: dict[str, Any], instructions: str) -> Path:
-    """Write a résumé build request for one job; the skill picks it up with --build <file>."""
+def build_request(job: dict[str, Any], instructions: str, base: dict[str, Any] | None = None) -> Path:
+    """Write a résumé build request for one job; the skill picks it up with --build <file>.
+    base: a pinned résumé to start from, instead of this job's last version."""
     # Only HTML versions can be a starting point; a PDF or Word file the user added can't.
     versions = db.resumes(job["id"])
     prev = [r["html_path"] for r in versions if (r.get("html_path") or "").lower().endswith((".html", ".htm"))]
@@ -62,8 +63,9 @@ def build_request(job: dict[str, Any], instructions: str) -> Path:
                                          "score", "description", "notes")},
         "fit": job.get("fit", {}),
         "instructions": instructions.strip(),
-        "previous_resume_html": prev[0] if prev else "",
-        "previous_resume_doc": docs[0] if docs else "",
+        "previous_resume_html": prev[0] if prev and not base else "",
+        "previous_resume_doc": docs[0] if docs and not base else "",
+        "base_resume": base,
         "cover_letter": config.load()["letters"]["auto"] and not job["application"].get("letter_ai"),
         "requested_at": db.now(),
     }
@@ -263,6 +265,9 @@ def _execute_locked(run: Run) -> None:
         pass
     elif code == 0:
         run.status = "done"
+        if run.kind == "build" and stats["resumes"]:
+            from . import pinned
+            pinned.built(run.prompt, stats["job_ids"])
     else:
         run.status = "failed"
     summary = (run.result or "")[:4000]

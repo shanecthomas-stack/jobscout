@@ -49,6 +49,21 @@ CREATE TABLE IF NOT EXISTS resumes (
     version INTEGER NOT NULL, created_at TEXT,
     drive_url TEXT, html_path TEXT, instructions TEXT DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS pinned (    -- résumés kept for reuse, see pinned.py
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL, description TEXT DEFAULT '',
+    created_at TEXT, taken_at TEXT,       -- when it was pinned; when its content was last taken from the Doc
+    job_id INTEGER REFERENCES jobs(id) ON DELETE SET NULL, version INTEGER, source_label TEXT DEFAULT '',
+    source_url TEXT DEFAULT '',           -- the Google Doc it was copied from; '' = a file
+    drive_url TEXT DEFAULT '', file TEXT DEFAULT '',
+    state TEXT DEFAULT 'copying', error TEXT DEFAULT ''      -- copying | ready | failed
+);
+CREATE TABLE IF NOT EXISTS pinned_uses (
+    id INTEGER PRIMARY KEY,
+    pinned_id INTEGER NOT NULL REFERENCES pinned(id) ON DELETE CASCADE,
+    job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    at TEXT, how TEXT                     -- as is | tailored
+);
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY,
     job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
@@ -130,6 +145,14 @@ def resumes(job_id: int) -> list[dict[str, Any]]:
     with connect() as con:
         return [dict(r) for r in con.execute(
             "SELECT * FROM resumes WHERE job_id=? ORDER BY version DESC", (job_id,))]
+
+
+def all_resumes() -> list[dict[str, Any]]:
+    """Every résumé version with its job, newest first."""
+    with connect() as con:
+        return [dict(r) for r in con.execute(
+            """SELECT r.*, j.company, j.title, j.score, j.status FROM resumes r JOIN jobs j ON j.id=r.job_id
+               ORDER BY r.created_at DESC, r.id DESC""")]
 
 
 def events(job_id: int) -> list[dict[str, Any]]:

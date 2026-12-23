@@ -91,6 +91,22 @@ def prepare(job_id: int, version: int) -> Path:
     return _store(job_id, version, content, ext)
 
 
+def update_preview(job_id: int, version: int) -> None:
+    """Download a version's Google Doc for its preview, and for the Apply file if one was made from it."""
+    job = _job(job_id)
+    r = next((x for x in db.resumes(job_id) if x["version"] == version), None)
+    if not r:
+        raise ApplyError("That résumé version no longer exists.")
+    try:
+        doc = importer.doc_id(r.get("drive_url") or "")
+    except importer.ImportFailed:
+        raise ApplyError("Only Google Docs links can be downloaded.") from None
+    if ready_file(job, version):
+        prepare(job_id, version)
+    else:
+        docs_preview(job_id, version, create=True).write_bytes(fetch_pdf(doc))
+
+
 def docs_preview(job_id: int, version: int, create: bool = False) -> Path:
     """The last PDF downloaded from a version's Google Doc. Shown as its preview, since it has the user's own edits."""
     folder = paths.RESUMES / "_from-google-docs"
@@ -231,24 +247,29 @@ def _free_name(dest: Path, day: str) -> Path:
 
 # ───────────────────────────── Google Docs → PDF ─────────────────────────────
 
-def fetch_pdf(file_id: str) -> bytes:
-    """Export a Google Doc through the user's Drive connector, so it includes their edits and uses the right account."""
+def drive_session(prompt: str, tools: list[str], timeout: int = FETCH_TIMEOUT) -> str:
+    """A short Claude session that can only use the given tools. Returns its raw output."""
     claude = runner.find_claude()
     if not claude:
         raise ApplyError("Claude Code was not found. See Settings › Setup check.")
     cfg = config.load()
-    cfg = cfg | {"allowed_tools": ["ToolSearch", DOWNLOAD], "app": cfg["app"] | {"model": "haiku"}}
-    prompt = (f'Load the tool with ToolSearch (query "select:{DOWNLOAD}") if needed. Then call {DOWNLOAD} exactly once '
-              f'with fileId "{file_id}" and exportMimeType "application/pdf". Then reply only: done')
+    cfg = cfg | {"allowed_tools": ["ToolSearch", *tools], "app": cfg["app"] | {"model": "haiku"}}
+    prompt = f'Load the tools with ToolSearch (query "select:{",".join(t for t in tools if t.startswith("mcp__"))}") if needed. {prompt}'
     try:
-        r = subprocess.run([*runner.build_command(claude, prompt, cfg), "--effort", "low"], cwd=paths.DATA,
-                           stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=FETCH_TIMEOUT, creationflags=runner.CREATE_NO_WINDOW)
+        return subprocess.run([*runner.build_command(claude, prompt, cfg), "--effort", "low"], cwd=paths.DATA,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=timeout, creationflags=runner.CREATE_NO_WINDOW).stdout
     except subprocess.TimeoutExpired:
         raise ApplyError("Google Drive took too long to answer. Try again.") from None
     except OSError as e:
         raise ApplyError(f"Could not start Claude Code: {e}") from e
-    pdf = pdf_from_output(r.stdout, file_id)
+
+
+def fetch_pdf(file_id: str) -> bytes:
+    """Export a Google Doc through the user's Drive connector, so it includes their edits and uses the right account."""
+    out = drive_session(f'Call {DOWNLOAD} exactly once with fileId "{file_id}" and exportMimeType "application/pdf". '
+                        "Then reply only: done", [DOWNLOAD])
+    pdf = pdf_from_output(out, file_id)
     if not pdf:
         raise ApplyError("The PDF couldn't be downloaded. Check that the Google Drive connector is on and that the document "
                          "still exists.")

@@ -72,6 +72,8 @@ Open **JobScout** from your desktop. The **Setup check** walks you through it:
 | Track a job you found yourself | **Add job** (top right), paste the description, build a résumé |
 | Track a job you already applied for | **Add job**, turn on **I already applied**, set the date, and add the résumé you used |
 | Use a résumé you already have | Job panel → **Add my own résumé**, then a link or a file |
+| Keep a résumé to reuse | Job panel → **Résumé → Pin for reuse**, or **Résumés → Add my own résumé** for one of yours |
+| Reuse a pinned résumé | Job panel → **Résumé → Use a pinned résumé**: as it is, or tailored by Claude |
 | Change your settings by hand | **Settings → Requirements**, **Profile** or **Work history** (plain Markdown) |
 | Update your work history | Edit it in **Settings → Work history**, or **Import work history** again |
 | Search automatically | **Settings → Schedule** |

@@ -13,11 +13,12 @@ from urllib.parse import urlsplit, quote
 
 from nicegui import app, run as background, ui
 
-from . import apply, config, db, importer, ingest, letters, mailer, paths, runner, safe, schedule, sources, system, theme
+from . import apply, config, db, importer, ingest, letters, mailer, paths, pinned, runner, safe, schedule, sources, system, theme
 
 E = html.escape
 NAV = [("dashboard", "space_dashboard", "Dashboard", "/"), ("board", "view_kanban", "Pipeline", "/board"),
-       ("jobs", "table_rows", "All jobs", "/jobs"), ("runs", "bolt", "Runs", "/runs"),
+       ("jobs", "table_rows", "All jobs", "/jobs"), ("resumes", "description", "Résumés", "/resumes"),
+       ("runs", "bolt", "Runs", "/runs"),
        ("settings", "tune", "Settings", "/settings")]
 DAYS = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
 
@@ -389,6 +390,10 @@ def resume_menu(job: dict[str, Any], sel: dict[str, Any], reopen: Callable[[], N
                 ui.item_label(label)
                 ui.item_label(caption).props("caption").classes("muted")
 
+    def done() -> None:
+        """Show the new version, unless the user has closed this job meanwhile."""
+        refresh_page() if button.is_deleted else reopen()
+
     @ui.refreshable
     def entries() -> None:
         with ui.list().classes("q-py-xs"):
@@ -410,11 +415,27 @@ def resume_menu(job: dict[str, Any], sel: dict[str, Any], reopen: Callable[[], N
                  "A new version, starting from your Google Doc" if v else "Tailored to this job from your master history",
                  lambda: build_dialog(job))
             item("attach_file", "Add my own résumé", "A file or link you already have", lambda: attach_dialog(job, reopen))
+            ui.separator()
+            item("bookmark", "Use a pinned résumé", "As it is, or tailored to this job", lambda: use_pinned_dialog(job, done))
+            if v:
+                item("push_pin", "Pin for reuse", f"Keep a copy of v{v['version']} for other jobs", lambda: pin_dialog(job, v))
 
     with ui.button("Résumé", icon="description").props("flat icon-right=expand_more").classes("ghost-btn") as button:
         with ui.menu().props("auto-close anchor='bottom left' self='top left'").classes("glass") as menu:
             entries()
         menu.on("before-show", entries.refresh)     # follow the version picked in the Résumé tab
+
+
+def preview_frame(file: Path | None, src: str) -> bool:
+    """Show a local résumé file. Returns False if it's a type the browser can't show."""
+    kind = file.suffix.lower() if file else ""
+    if kind == ".pdf":      # the browser's own PDF viewer doesn't work inside a sandboxed frame
+        ui.html(f'<iframe class="preview-frame q-mt-sm" src="{E(src)}"></iframe>').classes("w-full")
+    elif kind in (".html", ".htm", ".txt"):
+        ui.html(f'<iframe sandbox class="preview-frame q-mt-sm" src="{E(src)}"></iframe>').classes("w-full")
+    else:
+        return False
+    return True
 
 
 def resume_panel(job: dict[str, Any], sel: dict[str, Any]) -> None:
@@ -447,11 +468,7 @@ def resume_panel(job: dict[str, Any], sel: dict[str, Any]) -> None:
             ui.label("This is the version Claude wrote. To see edits you made in Google Docs, use Résumé › Update from "
                      "Google Docs.").classes("muted text-sm")
         kind = file.suffix.lower() if file else ""
-        if kind == ".pdf":      # the browser's own PDF viewer doesn't work inside a sandboxed frame
-            ui.html(f'<iframe class="preview-frame q-mt-sm" src="{E(src)}"></iframe>').classes("w-full")
-        elif kind in (".html", ".htm", ".txt"):
-            ui.html(f'<iframe sandbox class="preview-frame q-mt-sm" src="{E(src)}"></iframe>').classes("w-full")
-        else:
+        if not preview_frame(file, src):
             with ui.card().classes("glass w-full q-pa-lg q-mt-sm items-center"):
                 ui.label(f"No preview for {kind[1:].upper()} files. Use Résumé › Open file to see it." if file
                          else "No local preview for this version.").classes("muted")
@@ -519,10 +536,12 @@ def timeline_panel(job_id: int) -> None:
             ui.label("No history yet.").classes("muted")
 
 
-def build_dialog(job: dict[str, Any]) -> None:
+def build_dialog(job: dict[str, Any], base: dict[str, Any] | None = None) -> None:
     with top_dialog() as d, ui.card().classes("glass q-pa-lg").style("width:620px;max-width:90vw"):
         ui.label("Build a tailored résumé").classes("h-title text-xl")
         ui.label(f"{job.get('company')} – {job.get('title')}").classes("muted")
+        if base:
+            ui.html(f'<span class="chip acc">Starting from “{E(base["name"])}”</span>')
         desc = ui.textarea("Job description (optional)", value=job.get("description") or "",
                            placeholder="Paste the posting text if Claude can't reach it (e.g. LinkedIn jobs).") \
             .props("outlined autogrow input-style='max-height:220px'").classes("w-full q-mt-md")
@@ -535,7 +554,7 @@ def build_dialog(job: dict[str, Any]) -> None:
             if (desc.value or "") != (job.get("description") or ""):
                 db.update_fields(job["id"], description=desc.value or "")
                 job["description"] = desc.value or ""
-            req = runner.build_request(job, notes.value or "")
+            req = runner.build_request(job, notes.value or "", base)
             r = runner.start("build", f"/job-scout --build \"{req}\"")
             d.close()
             if r is None:
@@ -1107,6 +1126,361 @@ def jobs_page() -> None:
     def refresh() -> None:
         table.rows = rows()
         table.update()
+    page_timer([refresh])
+
+
+# ───────────────────────────── résumés ─────────────────────────────
+
+def pin_dialog(job: dict[str, Any], version: dict[str, Any], done: Callable[[], None] | None = None) -> None:
+    with top_dialog() as d, ui.card().classes("glass q-pa-lg").style("width:560px;max-width:90vw"):
+        ui.label("Pin for reuse").classes("h-title text-xl")
+        ui.label(f"{job.get('company') or ''} – {job.get('title') or ''}, v{version['version']}").classes("muted")
+        name = ui.input("Name", placeholder="e.g. Ad tech, senior backend").props("outlined dense autofocus maxlength=80") \
+            .classes("w-full")
+        about = ui.textarea("What it's good for (optional)", placeholder="e.g. Real-time bidding and ad serving roles. Leads "
+                            "with the bidder work.").props("outlined autogrow").classes("w-full")
+        if pinned.mentions(resume_file(version.get("html_path") or ""), job.get("company") or ""):
+            with ui.row().classes("items-center gap-2 no-wrap"):
+                ui.icon("warning", color="warning", size="20px")
+                ui.label(f"The version Claude wrote mentions “{job['company']}”. If it still does, edit the pinned copy in "
+                         "Google Docs before reusing it.").classes("text-sm")
+        ui.label("Makes a separate copy, with any edits you've made in Google Docs. Changing one doesn't change the other.") \
+            .classes("muted text-xs")
+
+        def go() -> None:
+            try:
+                pin_id = pinned.pin_version(job, version, name.value or "", about.value or "")
+            except pinned.PinError as e:
+                ui.notify(str(e), type="warning")
+                return
+            pinned.start(pin_id)
+            ui.notify("Pinned. It's being copied to Google Drive, which takes about half a minute. See Résumés.",
+                      type="positive")
+            d.close()
+            if done:
+                done()
+        with ui.row().classes("w-full justify-end gap-2 q-mt-md"):
+            ui.button("Cancel", on_click=d.close).props("flat").classes("ghost-btn")
+            ui.button("Pin résumé", icon="push_pin", on_click=go).classes("grad-btn")
+    d.open()
+
+
+def own_resume_dialog(done: Callable[[], None]) -> None:
+    with top_dialog() as d, ui.card().classes("glass q-pa-lg").style("width:560px;max-width:90vw"):
+        ui.label("Add my own résumé").classes("h-title text-xl")
+        ui.label("Pin one you already have, so you can use it for any job.").classes("muted")
+        name = ui.input("Name", placeholder="e.g. General, two pages").props("outlined dense autofocus maxlength=80") \
+            .classes("w-full")
+        about = ui.textarea("What it's good for (optional)").props("outlined autogrow").classes("w-full")
+        picked = resume_picker()
+        ui.label("A Google Doc or file is copied, and your original isn't changed. The copy goes in Pinned résumés on Google "
+                 "Drive and on this PC.").classes("muted text-xs")
+
+        def go() -> None:
+            link = picked_link(picked)
+            if link is None:
+                return
+            try:
+                pin_id = pinned.pin_own(name.value or "", about.value or "", link, picked["name"], picked["content"])
+            except pinned.PinError as e:
+                ui.notify(str(e), type="warning")
+                return
+            pinned.start(pin_id)
+            d.close()
+            done()
+        with ui.row().classes("w-full justify-end gap-2 q-mt-md"):
+            ui.button("Cancel", on_click=d.close).props("flat").classes("ghost-btn")
+            ui.button("Add résumé", icon="push_pin", on_click=go).classes("grad-btn")
+    d.open()
+
+
+def use_pinned_dialog(job: dict[str, Any], done: Callable[[], None]) -> None:
+    ready = [p for p in pinned.all_pinned() if pinned.usable(p)]
+    client = ui.context.client
+    company = job.get("company") or "this job"
+    with top_dialog() as d, ui.card().classes("glass q-pa-lg").style("width:600px;max-width:90vw"):
+        ui.label("Use a pinned résumé").classes("h-title text-xl")
+        ui.label(f"{job.get('company') or ''} – {job.get('title') or ''}").classes("muted")
+        if not ready:
+            ui.label("No pinned résumés are ready yet. Use Pin for reuse in a job's Résumé menu, or add your own on the "
+                     "Résumés page.")
+            with ui.row().classes("w-full justify-end gap-2 q-mt-md"):
+                ui.button("Close", on_click=d.close).props("flat").classes("ghost-btn")
+                ui.button("Go to Résumés", on_click=lambda: ui.navigate.to("/resumes")).classes("grad-btn")
+            d.open()
+            return
+        by_id = {p["id"]: p for p in ready}
+        choice = ui.select({p["id"]: p["name"] for p in ready}, value=ready[0]["id"], label="Résumé",
+                           on_change=lambda: about.refresh()).props("outlined dense").classes("w-full")
+
+        @ui.refreshable
+        def about() -> None:
+            p = by_id[choice.value]
+            if p["description"]:
+                ui.label(p["description"]).classes("text-sm").style("white-space:pre-wrap")
+        about()
+        ui.label("Use as it is adds a copy to this job, ready for Apply. Tailor with Claude writes a new version for this "
+                 "job, starting from the pinned one.").classes("muted text-sm")
+
+        async def as_is() -> None:
+            p = by_id[choice.value]
+            d.close()
+            with client.content:
+                note = ui.notification(f"Adding “{p['name']}” to {company}…", spinner=True, timeout=None)
+            try:
+                v = await background.io_bound(pinned.use_as_is, p["id"], job["id"])
+                with client.content:
+                    ui.notify(f"Added to {company} as version {v}.", type="positive")
+                    done()
+            except (pinned.PinError, apply.ApplyError) as e:
+                with client.content:
+                    ui.notify(str(e), type="warning", multi_line=True)
+            finally:
+                note.dismiss()
+
+        def tailor() -> None:
+            try:
+                base = pinned.base_for_build(choice.value)
+            except pinned.PinError as e:
+                ui.notify(str(e), type="warning")
+                return
+            d.close()
+            build_dialog(job, base)
+        with ui.row().classes("w-full justify-end gap-2 q-mt-md"):
+            ui.button("Cancel", on_click=d.close).props("flat").classes("ghost-btn")
+            ui.button("Tailor with Claude", icon="auto_awesome", on_click=tailor).props("flat").classes("ghost-btn")
+            ui.button("Use as it is", icon="check", on_click=as_is).classes("grad-btn")
+    d.open()
+
+
+def file_time(file: Path) -> str:
+    return fmt_date(datetime.fromtimestamp(file.stat().st_mtime).isoformat(timespec="minutes"))
+
+
+def preview_dialog(title: str, look: Callable[[], tuple[Path | None, str]], link: str, update: Callable[[], Any] | None,
+                   buttons: Callable[[ui.dialog], None] | None = None) -> None:
+    """One résumé from this PC. Only the Update button contacts Google. look() returns the file and where it's from."""
+    client = ui.context.client
+    with top_dialog().props("position=right full-height") as d, ui.card().classes("detail q-pa-lg"):
+        d.on("hide", d.delete)
+        with ui.row().classes("w-full items-center no-wrap"):
+            ui.label(title).classes("h-title text-xl col")
+            ui.button(icon="close", on_click=d.close).props("flat round dense")
+
+        async def go() -> None:
+            btn.props("loading")
+            problem = ""
+            try:
+                await background.io_bound(update)
+            except (pinned.PinError, apply.ApplyError) as e:
+                problem = str(e)
+            with client.content:        # the preview may be closed by now
+                ui.notify(problem or "Updated from Google Docs.", type="warning" if problem else "positive", multi_line=True)
+            if not d.is_deleted:
+                btn.props(remove="loading")
+                pane.refresh()
+        with ui.row().classes("items-center gap-2"):
+            if link:
+                ui.button("Open in Google Docs" if pinned.is_doc(link) else "Open link", icon="open_in_new",
+                          on_click=lambda: safe.open_link(link)).props("flat").classes("ghost-btn")
+            if update:
+                btn = ui.button("Update from Google Docs" if look()[0] else "Get a copy", icon="sync", on_click=go) \
+                    .props("flat").classes("ghost-btn")
+            if buttons:
+                buttons(d)
+
+        @ui.refreshable
+        def pane() -> None:
+            file, origin = look()
+            ui.label(origin if file else "No local copy yet.").classes("muted text-sm")
+            if file and not preview_frame(file, f"{resume_src(str(file))}?t={int(file.stat().st_mtime)}"):
+                ui.label(f"No preview for {file.suffix[1:].upper()} files.").classes("muted q-mt-md")
+                ui.button("Open file", icon="description", on_click=lambda: open_path(file)).props("flat") \
+                    .classes("ghost-btn")
+        pane()
+    d.open()
+
+
+def pinned_card(p: dict[str, Any], redraw: Callable[[], None]) -> None:
+    doc = pinned.is_doc(p["drive_url"])
+
+    def look() -> tuple[Path | None, str]:
+        file = pinned.local_file(pinned.get(p["id"]) or p)
+        if not file:
+            return None, ""
+        return file, f"From Google Docs, {file_time(file)}" if doc else "The copy on this PC"
+
+    def preview() -> None:
+        preview_dialog(p["name"], look, p["drive_url"], (lambda: pinned.refresh(p["id"])) if doc else None)
+
+    def edit() -> None:
+        with top_dialog() as d, ui.card().classes("glass q-pa-lg").style("width:520px;max-width:90vw"):
+            ui.label("Edit name and description").classes("h-title text-xl")
+            name = ui.input("Name", value=p["name"]).props("outlined dense maxlength=80").classes("w-full")
+            about = ui.textarea("What it's good for", value=p["description"]).props("outlined autogrow").classes("w-full")
+            ui.label("The copy on Google Drive keeps the title it was given.").classes("muted text-xs")
+
+            def save() -> None:
+                try:
+                    pinned.edit(p["id"], name.value or "", about.value or "")
+                except pinned.PinError as e:
+                    ui.notify(str(e), type="warning")
+                    return
+                d.close()
+                redraw()
+            with ui.row().classes("w-full justify-end gap-2 q-mt-md"):
+                ui.button("Cancel", on_click=d.close).props("flat").classes("ghost-btn")
+                ui.button("Save", icon="save", on_click=save).classes("grad-btn")
+        d.open()
+
+    def remove() -> None:
+        with top_dialog() as d, ui.card().classes("glass q-pa-lg").style("width:480px;max-width:90vw"):
+            ui.label(f"Unpin “{p['name']}”?").classes("h-title text-xl")
+            drive = "The copy on Google Drive stays." if p["drive_url"] else "There is no copy on Google Drive."
+            ui.label(f"This removes it from JobScout and deletes its copy on this PC. {drive} Résumés already added to jobs "
+                     "aren't changed.").classes("muted")
+
+            def go() -> None:
+                pinned.unpin(p["id"])
+                d.close()
+                redraw()
+            with ui.row().classes("w-full justify-end gap-2 q-mt-md"):
+                ui.button("Cancel", on_click=d.close).props("flat").classes("ghost-btn")
+                ui.button("Unpin", icon="delete", on_click=go).props("color=negative unelevated no-caps")
+        d.open()
+
+    def retry() -> None:
+        pinned.start(p["id"])
+        redraw()
+
+    with ui.card().classes("glass q-pa-md gap-2").style("width:340px"):
+        with ui.row().classes("w-full items-start no-wrap gap-2"):
+            ui.icon("push_pin", size="20px", color="primary")
+            ui.label(p["name"]).classes("text-weight-bold col")
+            with ui.button(icon="more_vert").props("flat round dense size=sm aria-label=More"):
+                with ui.menu().props("auto-close").classes("glass"):
+                    ui.menu_item("Edit name and description", edit)
+                    ui.menu_item("Unpin", remove)
+        if p["description"]:
+            ui.label(p["description"]).classes("text-sm").style("white-space:pre-wrap")
+        origin = f"from {p['source_label']} v{p['version']}" if p["source_label"] else "your own"
+        out = [f'<span class="chip">{E(origin)}</span>',
+               f'<span class="chip">pinned {E(fmt_date(p["created_at"][:10]))}</span>']
+        if p["uses"]:
+            used = E("\n".join(f"{u['company'] or ''} – {u['title'] or ''} ({u['how']})" for u in p["uses"]))
+            out.append(f'<span class="chip ok" title="{used}">used {len(p["uses"])}×</span>')
+        if pinned.outdated(p):
+            out.append('<span class="chip warn" title="Your work history was edited after this copy was made">'
+                       'older than your work history</span>')
+        ui.html(f'<div style="display:flex;gap:6px;flex-wrap:wrap">{"".join(out)}</div>')
+        if p["state"] == "copying":
+            with ui.row().classes("items-center gap-2"):
+                ui.spinner(size="16px")
+                ui.label("Copying to Google Drive…").classes("muted text-sm")
+        elif p["state"] == "failed":
+            ui.label(f"Not copied to Google Drive. {p['error']}").classes("text-warning text-sm")
+            ui.button("Try again", icon="refresh", on_click=retry).props("flat dense").classes("ghost-btn")
+        with ui.row().classes("gap-2"):
+            ui.button("Preview", icon="visibility", on_click=preview).props("flat dense").classes("ghost-btn")
+            if p["drive_url"]:
+                ui.button("Google Docs" if doc else "Google Drive", icon="open_in_new",
+                          on_click=lambda: safe.open_link(p["drive_url"])).props("flat dense").classes("ghost-btn")
+
+
+@ui.page("/resumes")
+def resumes_page() -> None:
+    """Everything here is read from this PC. Google is only contacted by the buttons that say so."""
+    frame("resumes", "Résumés", "Pin the ones worth reusing. Find every version you have.")
+
+    @ui.refreshable
+    def cards() -> None:
+        found = pinned.all_pinned()
+        with ui.row().classes("w-full items-center"):
+            ui.label("Pinned").classes("h-title text-lg")
+            ui.space()
+            ui.button("Add my own résumé", icon="attach_file", on_click=lambda: own_resume_dialog(cards.refresh)) \
+                .props("flat").classes("ghost-btn")
+        if not found:
+            ui.label("Nothing pinned yet. Pin one from the list below, or add your own. To use a pinned résumé, open a job "
+                     "and choose Résumé › Use a pinned résumé.").classes("muted")
+        with ui.row().classes("w-full gap-4 items-stretch"):
+            for p in found:
+                pinned_card(p, cards.refresh)
+    cards()
+
+    ui.label("All résumés").classes("h-title text-lg q-mt-md")
+    search = ui.input(placeholder="Search company, title…").props("outlined dense clearable").classes("w-96")
+    cols = [{"name": "score", "label": "Score", "field": "score", "sortable": True, "align": "left"},
+            {"name": "company", "label": "Company", "field": "company", "sortable": True, "align": "left"},
+            {"name": "title", "label": "Title", "field": "title", "sortable": True, "align": "left",
+             "style": "max-width:380px;white-space:normal"},
+            {"name": "version", "label": "Version", "field": "version", "sortable": True, "align": "left"},
+            {"name": "created_at", "label": "Made", "field": "created_at", "sortable": True, "align": "left"},
+            {"name": "pin", "label": "", "field": "id", "align": "right"}]
+
+    def rows() -> list[dict[str, Any]]:
+        return [{k: r[k] for k in ("id", "score", "company", "title", "version", "created_at")}
+                | {"made": fmt_date(r["created_at"])} for r in db.all_resumes()]
+
+    with ui.card().classes("glass w-full q-pa-sm"):
+        table = ui.table(columns=cols, rows=rows(), row_key="id",
+                         pagination={"rowsPerPage": 25, "sortBy": "created_at", "descending": True}) \
+            .props("flat dark").classes("w-full bg-transparent")
+    table.bind_filter_from(search, "value")
+    table.add_slot("body-cell-version", '<q-td :props="props">v{{ props.value }}</q-td>')
+    table.add_slot("body-cell-created_at", '<q-td :props="props">{{ props.row.made }}</q-td>')
+    table.add_slot("body-cell-pin", '''<q-td :props="props"><q-btn flat dense no-caps icon="push_pin" label="Pin"
+        @click.stop="$parent.$emit('pin', props.row.id)"/></q-td>''')
+
+    def find(resume_id: int) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        r = next((x for x in db.all_resumes() if x["id"] == resume_id), None)
+        job = db.job(r["job_id"]) if r else None
+        return (job, r) if r and job else None
+
+    def pin(resume_id: int) -> None:
+        if hit := find(resume_id):
+            pin_dialog(*hit, cards.refresh)
+
+    def show(resume_id: int) -> None:
+        hit = find(resume_id)
+        if not hit:
+            return
+        job, r = hit
+
+        def look() -> tuple[Path | None, str]:
+            file = pinned.local_version(job["id"], r)
+            if not file:
+                return None, ""
+            if file == apply.docs_preview(job["id"], r["version"]):
+                return file, f"From Google Docs, {file_time(file)}"
+            return file, "The version Claude wrote" if file.suffix.lower() in (".html", ".htm") else "The file you added"
+
+        def more(d: ui.dialog) -> None:
+            ui.button("Pin for reuse", icon="push_pin", on_click=lambda: pin_dialog(job, r, cards.refresh)) \
+                .props("flat").classes("ghost-btn")
+            ui.button("Open job", icon="work", on_click=lambda: (d.close(), open_job(job["id"], refresh))) \
+                .props("flat").classes("ghost-btn")
+        link = r["drive_url"] or ""
+        preview_dialog(f"{job['company'] or ''} – {job['title'] or ''}, v{r['version']}", look, link,
+                       (lambda: apply.update_preview(job["id"], r["version"])) if pinned.is_doc(link) else None, more)
+    table.on("pin", lambda e: pin(e.args))
+    table.on("rowClick", lambda e: show(e.args[1]["id"]))
+
+    def refresh() -> None:
+        cards.refresh()
+        table.rows = rows()
+        table.update()
+
+    def states() -> list[tuple[int, str]]:
+        return [(p["id"], p["state"]) for p in pinned.all_pinned()]
+    seen = {"v": states()}
+
+    def watch() -> None:        # a copy finished; only redraw when something changed
+        now = states()
+        if now != seen["v"]:
+            seen["v"] = now
+            cards.refresh()
+    ui.timer(1.5, watch)
     page_timer([refresh])
 
 
@@ -1958,6 +2332,7 @@ def launch(browser: bool = False) -> None:
     db.init()
     ingest.import_legacy_tracker() if not db.jobs() else None
     ingest.import_inbox()
+    pinned.interrupted()
     app.add_static_files("/resume-files", str(paths.RESUMES))
     cfg = config.load()
     native = cfg["app"]["native_window"] and not browser
