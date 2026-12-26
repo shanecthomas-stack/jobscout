@@ -1,5 +1,7 @@
 import json
 import os
+import threading
+import time
 from datetime import datetime, timedelta
 
 import pytest
@@ -113,19 +115,40 @@ def test_scheduled_runs_look_back_to_the_last_search():
 
 
 def test_one_run_at_a_time_even_across_processes():
-    assert runner._lock()
+    assert runner._take_run_lock()
     try:
-        assert not runner._lock()                                       # this process holds it
+        assert not runner._take_run_lock()                                       # this process holds it
         run = runner.Run(kind="scheduled", prompt="/job-scout")
         runner._execute(run)
         assert run.status == "skipped" and db.runs(1)[0]["status"] == "skipped"
     finally:
-        runner._unlock()
+        runner._free_run_lock()
     lock = paths.DATA / "run.lock"
     lock.write_text(json.dumps({"pid": 999999, "at": datetime.now().isoformat()}), encoding="utf-8")
-    assert runner._lock()                                               # left by a process that's gone
-    runner._unlock()
+    assert runner._take_run_lock()                                               # left by a process that's gone
+    runner._free_run_lock()
     lock.write_text(json.dumps({"pid": os.getpid(), "at": (datetime.now() - timedelta(hours=4)).isoformat()}),
                     encoding="utf-8")
-    assert runner._lock()                                               # too old to be a real run
-    runner._unlock()
+    assert runner._take_run_lock()                                               # too old to be a real run
+    runner._free_run_lock()
+
+
+def test_the_app_can_start_a_run(monkeypatch):
+    """The app's buttons go through start(), scheduled runs through run_blocking()."""
+    release, ran = threading.Event(), []
+
+    def execute(run):
+        release.wait(10)
+        ran.append(run.kind)
+        run.status = "done"
+    monkeypatch.setattr(runner, "_execute_locked", execute)
+    monkeypatch.setattr(runner, "_current", None)
+    run = runner.start("import", "x")
+    assert run and runner.current() is run
+    assert runner.start("manual", "y") is None                          # one at a time
+    release.set()
+    for _ in range(200):
+        if not run.active and not (paths.DATA / "run.lock").exists():
+            break
+        time.sleep(0.02)
+    assert ran == ["import"] and run.status == "done" and not (paths.DATA / "run.lock").exists()

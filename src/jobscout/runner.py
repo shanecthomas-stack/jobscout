@@ -177,7 +177,7 @@ def _alive(pid: int) -> bool:
     return bool(ok) and code.value == 259           # STILL_ACTIVE
 
 
-def _lock() -> bool:
+def _take_run_lock() -> bool:
     """One run at a time, also between the app and a scheduled run (a separate process)."""
     lock = paths.DATA / "run.lock"
     for _ in range(2):
@@ -200,12 +200,12 @@ def _lock() -> bool:
     return False
 
 
-def _unlock() -> None:
+def _free_run_lock() -> None:
     (paths.DATA / "run.lock").unlink(missing_ok=True)
 
 
 def _execute(run: Run) -> None:
-    if not _lock():
+    if not _take_run_lock():
         run.status = "skipped"
         run.lines.append(("error", "Another JobScout run was still going, so this one didn't start."))
         run.run_id = db.start_run(run.kind, run.prompt, "")
@@ -214,7 +214,7 @@ def _execute(run: Run) -> None:
     try:
         _execute_locked(run)
     finally:
-        _unlock()
+        _free_run_lock()
 
 
 def _execute_locked(run: Run) -> None:
