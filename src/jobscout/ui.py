@@ -13,7 +13,7 @@ from urllib.parse import urlsplit, quote
 
 from nicegui import app, run as background, ui
 
-from . import apply, config, db, importer, ingest, letters, mailer, paths, pinned, runner, safe, schedule, sources, system, theme
+from . import apply, chat, chat_ui, config, db, importer, ingest, letters, mailer, paths, pinned, runner, safe, schedule, sources, system, theme
 
 E = html.escape
 NAV = [("dashboard", "space_dashboard", "Dashboard", "/"), ("board", "view_kanban", "Pipeline", "/board"),
@@ -128,6 +128,7 @@ def frame(active: str, title: str, subtitle: str = "") -> ui.column:
                     ui.label(subtitle).classes("muted")
             ui.space()
             run_buttons()
+    chat_ui.panel(title, open_job)
     return container
 
 
@@ -190,6 +191,7 @@ def run_buttons() -> None:
         else:
             ui.navigate.to("/runs")
     with ui.row().classes("gap-2"):
+        chat_ui.open_button()
         ui.button("Add job", icon="add", on_click=lambda: add_job_dialog()).props("flat").classes("ghost-btn")
         ui.button("Find jobs now", icon="travel_explore", on_click=lambda: go()).classes("grad-btn")
 
@@ -220,7 +222,7 @@ def refresh_page() -> None:
 def top_dialog() -> ui.dialog:
     """A dialog attached to the page itself. One created inside another dialog disappears when that one closes."""
     with ui.context.client.content:
-        return ui.dialog()
+        return ui.dialog().props("allow-focus-outside")          # so the user can still type to Claude
 
 
 # ───────────────────────────── job detail panel ─────────────────────────────
@@ -237,10 +239,13 @@ def open_job(job_id: int, on_change: Callable[[], None] | None = None) -> None:
         changed["v"] = True
 
     def closed() -> None:
+        chat_ui.viewing(before)
         if changed["v"] and on_change:
             on_change()
         dlg.delete()
 
+    before = getattr(ui.context.client, "viewing_job", None)
+    chat_ui.viewing(job_id)
     with top_dialog().props("position=right full-height") as dlg, ui.card().classes("detail q-pa-none"):
         dlg.on("hide", lambda: closed())
         with ui.column().classes("w-full q-pa-lg gap-3"):
@@ -278,6 +283,7 @@ def open_job(job_id: int, on_change: Callable[[], None] | None = None) -> None:
                     ui.button("Open posting", icon="open_in_new",
                               on_click=lambda: safe.open_link(job["url"])).props("flat").classes("ghost-btn")
                 resume_menu(job, sel, reopen, show_resume)
+                chat_ui.open_button()
 
             with ui.tabs().classes("w-full").props("align=left inline-label no-caps active-color=white indicator-color=primary") as tabs:
                 t_over = ui.tab("Overview", icon="insights")
@@ -2333,6 +2339,7 @@ def launch(browser: bool = False) -> None:
     ingest.import_legacy_tracker() if not db.jobs() else None
     ingest.import_inbox()
     pinned.interrupted()
+    app.on_shutdown(chat.close_all)
     app.add_static_files("/resume-files", str(paths.RESUMES))
     cfg = config.load()
     native = cfg["app"]["native_window"] and not browser

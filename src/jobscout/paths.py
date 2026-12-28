@@ -20,6 +20,7 @@ updated or reinstalled without touching it:
         pdf-cache/                 résumés as downloaded, so a cover letter can be added or removed quickly
         outbox/                    the results email while it is being sent
         imports/                   work-history imports waiting for review, and backups
+        chat/                      what the Ask Claude panel needs, and a copy of a Google Docs work history for it
         runs/                      log of every run
 """
 from __future__ import annotations
@@ -53,6 +54,7 @@ IMPORTS = DATA / "imports"
 APPLICATIONS = DATA / "Applications"
 PDFS = DATA / "pdf-cache"
 OUTBOX = DATA / "outbox"
+CHAT = DATA / "chat"
 WORK = DATA / "work"                                   # run scratch space, emptied after every run
 LEGACY_TRACKER = DATA / "tracker.csv"
 
