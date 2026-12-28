@@ -23,6 +23,9 @@ strong match from your real work history, and JobScout keeps your whole search i
 - **Keeps the prep in one place.** For each job: why it fits, gaps to address, talking points, red flags, your own
   notes, the next step and its date, a timeline, and a preview of every résumé version.
 - **Rebuilds a résumé on request.** Tell Claude "lead with the payments work, keep it to one page" and get a new version.
+- **Answers questions.** Click **Ask Claude** on any page to ask about your jobs, résumés, work history or settings:
+  "Why did this score 72?", "What should I apply to first?" It remembers earlier chats, and you can see and delete
+  what it remembers. It can look things up but can't change anything.
 - **Runs on a schedule** (for example every 4 hours on weekdays from 7:30, and once on Saturday) even when the app is
   closed, with a daily limit on new résumés.
 
