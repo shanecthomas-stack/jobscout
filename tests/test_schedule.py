@@ -46,6 +46,20 @@ def test_plans_that_cant_work_are_explained(bad, message):
         schedule.groups(plan(**bad))
 
 
+@pytest.mark.parametrize("hours", range(1, 13))
+def test_every_interval_up_to_12_hours(hours):
+    assert hours in schedule.REPEATS
+    (g,) = schedule.groups(plan(start="06:00", repeat=hours, until="20:00"))
+    assert len(g["times"]) == 14 // hours + 1
+    args = schedule.task_args(g, "run")
+    assert args[args.index("/RI") + 1] == str(hours * 60)
+
+
+def test_an_interval_longer_than_the_window_is_a_single_run():
+    (g,) = schedule.groups(plan(repeat=11, until="11:30"))
+    assert g["times"] == [450] and "/RI" not in schedule.task_args(g, "run")
+
+
 def test_upcoming_runs():
     monday_noon = datetime(2026, 12, 21, 12, 0)
     soon = schedule.upcoming(plan(repeat=4, until="19:30"), now=monday_noon, count=3)

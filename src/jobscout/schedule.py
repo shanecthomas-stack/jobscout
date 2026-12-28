@@ -11,8 +11,7 @@ from typing import Any
 
 DAYS = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
 DAY_NAMES = {"MON": "Mon", "TUE": "Tue", "WED": "Wed", "THU": "Thu", "FRI": "Fri", "SAT": "Sat", "SUN": "Sun"}
-REPEATS = {0: "Once", 1: "Every hour", 2: "Every 2 hours", 3: "Every 3 hours", 4: "Every 4 hours",
-           6: "Every 6 hours", 8: "Every 8 hours", 12: "Every 12 hours"}
+REPEATS = {0: "Once", 1: "Every hour"} | {n: f"Every {n} hours" for n in range(2, 13)}
 COST_PER_RUN = (0.5, 1.5)        # rough range of Claude usage for one search, in dollars
 
 
@@ -124,7 +123,7 @@ def task_args(g: dict[str, Any], command: str) -> list[str]:
     """schtasks /Create arguments for one group. Repeats use the task's own repetition, so it's one task per group."""
     args = ["schtasks", "/Create", "/F", "/TN", task_name(g["days"]), "/TR", command, "/ST", g["start"]]
     args += ["/SC", "DAILY"] if len(g["days"]) == 7 else ["/SC", "WEEKLY", "/D", ",".join(g["days"])]
-    if g["repeat"]:
+    if len(g["times"]) > 1:             # Windows refuses an interval longer than the time window
         span = minutes(g["until"]) - minutes(g["start"]) + 1       # +1 so the run at the end time still happens
         args += ["/RI", str(g["repeat"] * 60), "/DU", f"{span // 60:04d}:{span % 60:02d}"]
     return args
