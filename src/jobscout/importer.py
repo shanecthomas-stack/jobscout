@@ -120,9 +120,13 @@ def collect(log_path: Path) -> None:
 
 
 def doc_text_from_log(log_path: Path, file_id: str) -> str:
+    return doc_text(log_path.read_text(encoding="utf-8", errors="replace"), file_id)
+
+
+def doc_text(output: str, file_id: str) -> str:
     """The document as Google Drive returned it, so the master copy never depends on the AI retyping it."""
     calls: set[str] = set()
-    for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
+    for line in output.splitlines():
         try:
             message = json.loads(line).get("message")
         except (ValueError, AttributeError):

@@ -15,6 +15,10 @@ src/jobscout/
   letters.py    cover letters: the user's own, Claude's drafts, and PDFs
   importer.py   work-history import: draft, review, apply, backups
   runner.py     runs `claude -p "/job-scout ..."` in the background and streams its progress
+  chat.py       Ask Claude: saved chats, notes, and the Claude Code process behind each chat
+  chat_tools.py the only tools a chat has: a small read-only MCP server (`jobscout chat-tools`)
+  chat_ui.py    the Ask Claude panel on every page
+  history.py    the work history's text for the chat, from a file or a Google Doc
   safe.py       sanitizes posting text and links before display
   pinned.py     résumés pinned for reuse: the copies here and on Drive, and using one for a job
   schedule.py   when scheduled searches run, and the Windows tasks that start them
@@ -41,6 +45,14 @@ Scheduled runs use Windows Task Scheduler: `pythonw -m jobscout run --scheduled`
 (`JobScout run (Mon-Fri)`) that repeats with the task's own repetition; Save schedule replaces every `JobScout*` task.
 A scheduled run looks back to the start of the last search plus two hours (`--after`). `run.lock` in the data folder
 keeps the app and a scheduled run from searching at the same time.
+
+## Ask Claude
+
+Each chat in use has its own `claude -p --input-format stream-json` process, closed after 10 idle minutes and resumed by
+session id. It starts with `--restricted --tools "" --strict-mcp-config`, so it has no built-in tools, connectors or personal
+instructions, only the lookups in `chat_tools.py`. Keep it that way: a chat sees both private details and posting text
+written by strangers, so it must have no way to send anything out. Messages and notes are in the database, and a chat
+whose session Claude Code has deleted continues from its saved messages. Chats don't use `run.lock`, so they work during a search.
 
 ## Run from source
 

@@ -75,6 +75,19 @@ CREATE TABLE IF NOT EXISTS runs (
     status TEXT, exit_code INTEGER, log_path TEXT, summary TEXT DEFAULT '',
     resumes INTEGER DEFAULT 0         -- résumés this run built (for the daily limit)
 );
+CREATE TABLE IF NOT EXISTS chats (     -- Ask Claude, see chat.py
+    id INTEGER PRIMARY KEY,
+    title TEXT, created_at TEXT, updated_at TEXT,
+    session_id TEXT DEFAULT '',           -- the Claude Code session with Claude's own memory of the chat
+    notes_seen TEXT DEFAULT ''            -- the notes as Claude last got them in this chat
+);
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id INTEGER PRIMARY KEY,
+    chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    at TEXT, role TEXT, text TEXT         -- role: user | assistant | error
+);
+CREATE TABLE IF NOT EXISTS chat_notes (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, text TEXT);
+CREATE INDEX IF NOT EXISTS ix_chat_messages ON chat_messages(chat_id);
 CREATE INDEX IF NOT EXISTS ix_jobs_status ON jobs(status);
 CREATE INDEX IF NOT EXISTS ix_events_job ON events(job_id);
 """
