@@ -195,3 +195,17 @@ def test_drive_sessions_can_only_use_their_tools(monkeypatch):
     cmd = seen["cmd"]
     assert cmd[cmd.index("--allowedTools") + 1] == f"ToolSearch,{pinned.CREATE},{pinned.READ_PINNED}"
     assert cmd[cmd.index("--tools") + 1] == "Read,ToolSearch" and "_pinned" not in cmd[2]
+
+
+def test_a_pinned_file_can_be_shown_in_its_folder_but_other_files_cannot(monkeypatch):
+    opened = []
+    monkeypatch.setattr(apply.subprocess, "Popen", lambda cmd, **k: opened.append(cmd))
+    monkeypatch.setattr(apply, "copy_text", lambda text: True)
+    i = pinned.pin_own("Mine", "", filename="cv.pdf", content=b"%PDF-1.4")
+    apply.reveal(pinned.local_file(pinned.get(i)))
+    assert len(opened) == 1
+    other = paths.RESUMES / "x.pdf"
+    other.write_bytes(b"%PDF-1.4")
+    with pytest.raises(apply.ApplyError):
+        apply.reveal(other)
+    assert len(opened) == 1
