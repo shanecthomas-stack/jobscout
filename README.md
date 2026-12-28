@@ -67,6 +67,7 @@ Open **JobScout** from your desktop. The **Setup check** walks you through it:
 |---|---|
 | See what's new | **Dashboard** shows top matches and what's coming up |
 | Move a job along | Drag its card on **Pipeline**, or change its status in the job panel |
+| Sort a Pipeline list | Click the sort name under the list's title (score, date found, date applied and more). Click the order beside it to reverse it. Each list remembers its own |
 | See everything about a job | Click it anywhere: overview, résumé preview, notes, timeline |
 | Apply for a job | Job panel → **Apply**: get the résumé as a PDF named for sending, open the posting, mark it applied |
 | Add a cover letter | **Apply** → **Cover letter**: use your own (saved in Settings › Cover letter) or have Claude write one. Keep it separate or add it to the résumé PDF |
