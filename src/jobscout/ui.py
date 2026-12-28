@@ -13,7 +13,7 @@ from urllib.parse import urlsplit, quote
 
 from nicegui import app, run as background, ui
 
-from . import apply, board as lists, chat, chat_ui, config, db, importer, ingest, letters, mailer, paths, pinned, runner, safe, schedule, sources, system, theme
+from . import apply, board as lists, build_queue, chat, chat_ui, config, db, importer, ingest, letters, mailer, paths, pinned, runner, safe, schedule, sources, system, theme
 
 E = html.escape
 NAV = [("dashboard", "space_dashboard", "Dashboard", "/"), ("board", "view_kanban", "Pipeline", "/board"),
@@ -76,6 +76,10 @@ SOURCE_COLOR = {"linkedin": "#3b82f6", "upwork": "#22c55e", "indeed": "#f59e0b",
 def chips(job: dict[str, Any], moved: bool = False) -> str:
     """A job's tags. moved adds when it reached its current list, for lists sorted by that."""
     out = []
+    if job.get("build_state"):
+        style, label = {"building": ("busy", "Building résumé…"), "queued": ("acc", "Résumé queued"),
+                        "paused": ("warn", "Résumé on hold")}.get(job["build_state"], ("bad", "Résumé build failed"))
+        out.append(f'<span class="chip {style}" title="{E(job.get("build_error") or "")}">{label}</span>')
     if job.get("source"):
         color = SOURCE_COLOR.get(job["source"].lower(), "#94a3b8")
         out.append(f'<span class="chip src"><i style="background:{color}"></i>{E(db.source_label(job["source"]))}</span>')
@@ -167,6 +171,9 @@ def run_badge() -> None:
                 ui.html('<div class="pulse"></div>')
                 ui.label("Claude is working…").classes("text-sm text-weight-medium")
             ui.label(run.lines[-1][1][:70] if run.lines else "Starting").classes("muted text-xs q-mt-xs ellipsis-2-lines")
+            waiting = sum(q["state"] == "queued" for q in build_queue.items())
+            if waiting:
+                ui.label(f"{waiting} more résumé{'s' if waiting > 1 else ''} waiting").classes("muted text-xs")
             ui.link("Watch live →", "/runs").classes("text-xs text-primary")
         else:
             last = db.runs(1)
@@ -207,19 +214,20 @@ def run_buttons() -> None:
 
 
 def page_timer(refreshers: list[Callable[[], None]]) -> None:
-    """Refresh live bits while a run is going, and once more when it finishes."""
+    """Refresh live bits while a run is going, and the page when it finishes or the résumé queue changes."""
     ui.context.client.page_refreshers = refreshers
-    state = {"was_active": False}
+    state = {"was_active": False, "queue": build_queue.changes}
 
     def tick() -> None:
         run = runner.current()
         active = bool(run and run.active)
         if active or state["was_active"]:
             run_badge.refresh()
-            if state["was_active"] and not active:
-                for f in refreshers:
-                    f()
-        state["was_active"] = active
+        finished = state["was_active"] and not active
+        if finished or state["queue"] != build_queue.changes:
+            for f in refreshers:
+                f()
+        state.update(was_active=active, queue=build_queue.changes)
     ui.timer(1.5, tick)
 
 
@@ -570,16 +578,168 @@ def build_dialog(job: dict[str, Any], base: dict[str, Any] | None = None) -> Non
             if (desc.value or "") != (job.get("description") or ""):
                 db.update_fields(job["id"], description=desc.value or "")
                 job["description"] = desc.value or ""
-            req = runner.build_request(job, notes.value or "", base)
-            r = runner.start("build", f"/job-scout --build \"{req}\"")
             d.close()
-            if r is None:
-                ui.notify("A run is already in progress. Try again when it finishes.", type="warning")
-            else:
-                ui.notify("Claude is building the résumé. You'll see it here when it's done.", type="positive")
+            queued(build_queue.add([job["id"]], (notes.value or "").strip(), base))
         with ui.row().classes("w-full justify-end gap-2 q-mt-md"):
             ui.button("Cancel", on_click=d.close).props("flat").classes("ghost-btn")
             ui.button("Build résumé", icon="auto_awesome", on_click=go).classes("grad-btn")
+    d.open()
+
+
+def queued(added: int) -> None:
+    """Say what happens next with builds that were just added to the queue."""
+    if not added:
+        ui.notify("That résumé is already being built or waiting its turn.", type="warning")
+        return
+    why = build_queue.waiting_for()
+    what = "The résumé is" if added == 1 else f"{added} résumés are"
+    ui.notify(f"{what} in the queue. {why + '.' if why else 'You can keep working while Claude builds.'}", type="positive")
+
+
+THIN = 300          # characters; less than this is a line or two from an alert email, not the posting
+
+
+def build_many_dialog(job_ids: list[int], done: Callable[[], None]) -> None:
+    """Confirm résumé builds for several jobs, one after another. done is called once they're queued."""
+    chosen = [j for j in map(db.job, job_ids) if j]
+    busy = [j for j in chosen if j["build_state"] in ("queued", "building")]
+    chosen = [j for j in chosen if j not in busy]
+    texts: dict[int, str] = {}
+    with top_dialog() as d, ui.card().classes("glass q-pa-lg gap-3").style("width:680px;max-width:92vw"):
+        @ui.refreshable
+        def body() -> None:
+            n = len(chosen)
+            ui.label(f"Build {n} résumé{'' if n == 1 else 's'}").classes("h-title text-xl")
+            if busy:
+                ui.label(f"{len(busy)} of the jobs you selected {'is' if len(busy) == 1 else 'are'} already being built or "
+                         "waiting.").classes("muted text-sm")
+            with ui.column().classes("w-full gap-2 no-wrap").style("max-height:42vh;overflow-y:auto"):
+                for j in list(chosen):
+                    row(j)
+            thin = sum(len(text_of(j)) < THIN for j in chosen)
+            if thin:
+                ui.label(f"{thin} of these {'has' if thin == 1 else 'have'} little or no posting text, so the résumé would be "
+                         "tailored mostly from the job title. Paste the description for a closer match.") \
+                    .classes("text-sm").style("color:#fde68a")
+
+        def text_of(j: dict[str, Any]) -> str:
+            return texts.get(j["id"], j.get("description") or "").strip()
+
+        def row(j: dict[str, Any]) -> None:
+            with ui.element("div").classes("w-full q-pa-sm").style("border:1px solid var(--line);border-radius:12px;flex:none"):
+                with ui.row().classes("w-full items-center no-wrap gap-2"):
+                    with ui.column().classes("col gap-0").style("min-width:0"):
+                        ui.label(j.get("title") or "").classes("text-weight-medium ellipsis full-width")
+                        ui.label(j.get("company") or "").classes("muted text-xs")
+                    if j.get("resume_count"):
+                        ui.html(f'<span class="chip">has v{j["resume_count"]}, builds a new one</span>')
+                    if len(text_of(j)) < THIN:
+                        if safe.is_web_link(j.get("url") or ""):
+                            ui.button(icon="open_in_new", on_click=lambda _, u=j["url"]: safe.open_link(u)) \
+                                .props("flat round dense size=sm").tooltip("Open the posting")
+                        ui.button("Paste description", on_click=lambda: area.set_visibility(not area.visible)) \
+                            .props("flat dense no-caps size=sm").classes("text-primary")
+                    ui.button(icon="close", on_click=lambda: drop(j)).props('flat round dense size=sm aria-label="Leave out"') \
+                        .tooltip("Leave this one out")
+                area = ui.textarea(value=texts.get(j["id"], j.get("description") or ""), placeholder="Paste the posting text here",
+                                   on_change=lambda e: texts.update({j["id"]: e.value or ""})) \
+                    .props("outlined dense autogrow input-style='max-height:160px'").classes("w-full q-mt-sm")
+                area.set_visibility(False)
+
+        def drop(j: dict[str, Any]) -> None:
+            chosen.remove(j)
+            body.refresh()
+            footer.refresh()
+
+        def go() -> None:
+            for j in chosen:
+                if j["id"] in texts and texts[j["id"]] != (j.get("description") or ""):
+                    db.update_fields(j["id"], description=texts[j["id"]])
+            d.close()
+            queued(build_queue.add([j["id"] for j in chosen], (notes.value or "").strip()))
+            done()
+
+        @ui.refreshable
+        def footer() -> None:
+            n = len(chosen)
+            lo, hi = (n * m for m in build_queue.MINUTES_EACH)
+            ui.label(f"Built one at a time, about {lo} to {hi} minutes in total. Each job moves to Résumé ready when its résumé "
+                     "is done. These don't count toward your daily limit." if n else "Nothing left to build.").classes("muted text-xs")
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Cancel", on_click=d.close).props("flat").classes("ghost-btn")
+                ui.button(f"Build {n} résumé{'' if n == 1 else 's'}", icon="auto_awesome", on_click=go).classes("grad-btn") \
+                    .set_enabled(n > 0)
+        body()
+        notes = ui.textarea("Instructions for Claude, for all of them (optional)",
+                            placeholder="e.g. Keep it to one page, lead with the agent work…").props("outlined autogrow").classes("w-full")
+        footer()
+    d.open()
+
+
+def queue_strip() -> Callable[[], None]:
+    """What the résumé queue is doing, with its controls. Shows nothing when it's empty. Returns its refresh."""
+    last = {"text": ""}
+
+    @ui.refreshable
+    def strip() -> None:
+        items = build_queue.items()
+        by = {s: [q for q in items if q["state"] == s] for s in ("building", "queued", "paused", "failed")}
+        last["text"] = build_queue.waiting_for()
+        if not items:
+            return
+        parts = [f"Building {q['company'] or q['title']}" for q in by["building"]]
+        parts += [f"{len(by[s])} {label}" for s, label in (("queued", "waiting"), ("paused", "on hold"), ("failed", "failed")) if by[s]]
+        with ui.element("div").classes("glass w-full q-px-md q-py-sm"), ui.row().classes("w-full items-center gap-3"):
+            ui.html('<div class="pulse"></div>') if by["building"] else ui.icon("description", size="20px").classes("muted")
+            with ui.column().classes("gap-0 col"):
+                ui.label("Résumés: " + " · ".join(parts)).classes("text-sm text-weight-medium")
+                if by["queued"] and not by["building"] and last["text"]:
+                    ui.label(last["text"]).classes("muted text-xs")
+                if by["paused"] and not by["queued"] and not by["building"]:
+                    ui.label("These were waiting when the queue stopped. Continue when you're ready.").classes("muted text-xs")
+            if by["paused"]:
+                ui.button("Continue", icon="play_arrow", on_click=build_queue.resume).props("flat dense").classes("ghost-btn q-px-sm")
+            if by["queued"]:
+                ui.button("Hold", icon="pause", on_click=build_queue.pause).props("flat dense").classes("ghost-btn q-px-sm") \
+                    .tooltip("Finish the current one, then wait")
+            ui.button("Details", on_click=queue_dialog).props("flat dense").classes("ghost-btn q-px-sm")
+    strip()
+    ui.timer(3, lambda: strip.refresh() if build_queue.waiting_for() != last["text"] else None)
+    return strip.refresh
+
+
+def queue_dialog() -> None:
+    with top_dialog() as d, ui.card().classes("glass q-pa-lg gap-3").style("width:620px;max-width:92vw"):
+        ui.label("Résumé queue").classes("h-title text-xl")
+        seen = {"n": -1}
+
+        @ui.refreshable
+        def rows() -> None:
+            seen["n"] = build_queue.changes
+            items = build_queue.items()
+            if not items:
+                ui.label("Nothing is waiting.").classes("muted")
+            for q in items:
+                with ui.row().classes("w-full items-center no-wrap gap-2"):
+                    with ui.column().classes("col gap-0").style("min-width:0"):
+                        ui.label(f"{q['company'] or ''} – {q['title'] or ''}").classes("ellipsis full-width")
+                        if q["error"]:
+                            ui.label(q["error"]).classes("text-xs").style("color:#fecaca;overflow-wrap:anywhere")
+                    ui.label({"building": "Building…", "queued": "Waiting", "paused": "On hold", "failed": "Failed"}[q["state"]]) \
+                        .classes("muted text-sm")
+                    if q["state"] == "failed":
+                        ui.button("Retry", on_click=lambda _, i=q["id"]: build_queue.retry(i)).props("flat dense no-caps").classes("text-primary")
+                    if q["state"] == "building":
+                        ui.button("Watch", on_click=lambda: ui.navigate.to("/runs")).props("flat dense no-caps").classes("text-primary")
+                    else:
+                        ui.button(icon="close", on_click=lambda _, i=q["id"]: build_queue.remove(i)) \
+                            .props('flat round dense size=sm aria-label="Remove"').tooltip("Take it out of the queue")
+        with ui.column().classes("w-full gap-2 no-wrap").style("max-height:56vh;overflow-y:auto"):
+            rows()
+        ui.timer(1, lambda: rows.refresh() if seen["n"] != build_queue.changes else None)
+        with ui.row().classes("w-full justify-end"):
+            ui.button("Close", on_click=d.close).props("flat").classes("ghost-btn")
+    d.on("hide", d.delete)
     d.open()
 
 
@@ -1019,8 +1179,12 @@ def dashboard() -> None:
                                 ui.label(f"{j['company']} · {fmt_date(j.get('next_date')) or 'no date'}").classes("muted text-xs")
                     if not due:
                         ui.label("Add a next step in a job's Notes tab to see it here.").classes("muted text-sm")
+    strip_refresh = queue_strip()
     body()
-    page_timer([body.refresh])
+    page_timer([body.refresh, strip_refresh])
+
+
+PICKABLE = ("new", "shortlisted", "resume_ready", "skipped")        # not jobs that have been applied for
 
 
 @ui.page("/board")
@@ -1028,20 +1192,32 @@ def board() -> None:
     frame("board", "Pipeline", "Drag a card to move it through your application workflow.")
     opts = {"min": 60, "closed": False, "source": ""}
     drag: dict[str, int | None] = {"id": None}
+    picked: list[int] = []                      # selected tiles, in the order they were ticked
+    cards: dict[int, Any] = {}
+    undo: dict[str, Any] = {"text": "", "back": []}
+    ui.add_head_html("""<script>
+      // The lists are redrawn when something changes; put them back where they were scrolled to.
+      window.laneScroll = {};
+      document.addEventListener('scroll', e => { const k = e.target.dataset && e.target.dataset.keep;
+        if (k) laneScroll[k] = [e.target.scrollLeft, e.target.scrollTop]; }, true);
+      window.restoreLanes = () => requestAnimationFrame(() => document.querySelectorAll('[data-keep]').forEach(
+        e => { const p = laneScroll[e.dataset.keep]; if (p) { e.scrollLeft = p[0]; e.scrollTop = p[1]; } }));
+    </script>""")
 
     @ui.refreshable
     def lanes() -> None:
         all_jobs = db.jobs()
         cfg = config.load()
         statuses = db.OPEN + (db.CLOSED if opts["closed"] else [])
-        with ui.element("div").classes("board w-full"):
+        cards.clear()
+        with ui.element("div").classes("board w-full").props('data-keep="board"') as area:
             for s in statuses:
                 items = [j for j in all_jobs if j["status"] == s
                          and (s != "new" or (j.get("score") or 0) >= opts["min"])
                          and (not opts["source"] or (j.get("source") or "").lower() == opts["source"])]
                 sort, reverse = lists.current(cfg, s)
                 items = lists.order(items, sort, reverse)
-                lane = ui.element("div").classes("lane glass")
+                lane = ui.element("div").classes("lane glass").props(f'data-keep="{s}"')
                 with lane:
                     ui.html(f'<div class="lane-head"><span class="lane-dot" style="background:{db.COLOR[s]};color:{db.COLOR[s]}">'
                             f'</span>{db.LABEL[s]}<span class="lane-count">{len(items)}</span></div>')
@@ -1051,7 +1227,14 @@ def board() -> None:
                         fresh = new and bool(j.get("resume_count")) and s == "resume_ready"
                         card = ui.element("div").classes("jcard" + (" unseen" if new else "") + (" fresh-resume" if fresh else "")) \
                             .props("draggable=true")
+                        cards[j["id"]] = card
                         with card:
+                            if s in PICKABLE:
+                                tick = ui.element("div").classes("pick").props('role=checkbox tabindex=0 aria-label="Select"')
+                                with tick:
+                                    ui.html('<span class="material-icons">check</span>')
+                                tick.on("click.stop", lambda _, i=j["id"]: pick(i))
+                                tick.on("keydown.space.prevent", lambda _, i=j["id"]: pick(i))
                             with ui.row().classes("no-wrap items-start gap-2"):
                                 with ui.column().classes("gap-0 col"):
                                     if new:
@@ -1062,14 +1245,69 @@ def board() -> None:
                                 theme.ring(j.get("score"))
                             ui.html(f'<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:8px">{chips(j, sort == "moved")}</div>')
                         card.on("dragstart", lambda _, i=j["id"]: drag.update(id=i))
-                        card.on("click", lambda _, i=j["id"]: open_job(i, lanes.refresh))
+                        card.on("click", lambda _, i=j["id"], can=s in PICKABLE:
+                                pick(i) if picked and can else open_job(i, lanes.refresh))
                 lane.on("dragover.prevent", lambda _, l=lane: l.classes(add="drag-over"))
                 lane.on("dragleave", lambda _, l=lane: l.classes(remove="drag-over"))
                 lane.on("drop", lambda _, st=s: dropped(st))
+        state["area"] = area
+        picked[:] = [i for i in picked if i in cards]           # never act on a tile that's been filtered out of view
+        show_picked()
+        ui.run_javascript("window.restoreLanes && restoreLanes()")
+
+    state: dict[str, Any] = {"area": None}
+
+    def show_picked() -> None:
+        for i, card in cards.items():
+            card.classes(add="picked") if i in picked else card.classes(remove="picked")
+        state["area"].classes(add="picking") if picked else state["area"].classes(remove="picking")
+        pick_bar.refresh()
+
+    def pick(job_id: int) -> None:
+        picked.remove(job_id) if job_id in picked else picked.append(job_id)
+        undo.update(text="", back=[])
+        show_picked()
+
+    def clear() -> None:
+        picked.clear()
+        undo.update(text="", back=[])
+        show_picked()
+
+    def move_picked(status: str) -> None:
+        back = [(j["id"], j["status"]) for j in map(db.job, picked) if j and j["status"] != status]
+        for job_id, _ in back:
+            db.set_status(job_id, status)
+        picked.clear()
+        undo.update(text=f"{len(back)} job{'' if len(back) == 1 else 's'} moved to {db.LABEL[status]}", back=back)
+        lanes.refresh()
+
+    def put_back() -> None:
+        for job_id, status in undo["back"]:
+            db.set_status(job_id, status)
+        undo.update(text="", back=[])
+        lanes.refresh()
+
+    @ui.refreshable
+    def pick_bar() -> None:
+        if not picked and not undo["text"]:
+            return
+        with ui.element("div").classes("pick-bar"), ui.row().classes("glass items-center gap-2 no-wrap"):
+            if picked:
+                ui.label(f"{len(picked)} selected").classes("text-weight-medium q-mr-sm")
+                ui.button("Build résumés" if len(picked) > 1 else "Build résumé", icon="auto_awesome",
+                          on_click=lambda: build_many_dialog(list(picked), lambda: (clear(), lanes.refresh()))).classes("grad-btn")
+                ui.button("Shortlist", icon="bookmark_add", on_click=lambda: move_picked("shortlisted")).props("flat").classes("ghost-btn")
+                ui.button("Skip", icon="block", on_click=lambda: move_picked("skipped")).props("flat").classes("ghost-btn")
+                ui.button("Clear", on_click=clear).props("flat no-caps").classes("muted")
+            else:
+                ui.label(undo["text"]).classes("q-mr-sm")
+                ui.button("Undo", icon="undo", on_click=put_back).props("flat").classes("ghost-btn")
+                ui.button(icon="close", on_click=clear).props('flat round dense aria-label="Close"')
 
     def sort_bar(status: str, sort: str, reverse: bool) -> None:
         def use(new_sort: str, new_reverse: bool) -> None:
             lists.remember(status, new_sort, new_reverse)
+            ui.run_javascript(f"delete laneScroll['{status}']")         # a new order starts at the top
             lanes.refresh()
 
         name, normal, flipped = lists.SORTS[sort]
@@ -1103,8 +1341,10 @@ def board() -> None:
         ui.space()
         ui.button("Mark all as seen", icon="done_all", on_click=lambda: (db.mark_all_opened(), lanes.refresh())) \
             .props("flat dense no-caps").classes("ghost-btn").tooltip("Remove the highlight from jobs you haven't opened")
+    strip_refresh = queue_strip()
+    pick_bar()
     lanes()
-    page_timer([lanes.refresh])
+    page_timer([lanes.refresh, strip_refresh])
 
 
 @ui.page("/jobs")
@@ -1346,7 +1586,17 @@ def pinned_card(p: dict[str, Any], redraw: Callable[[], None]) -> None:
         return file, f"From Google Docs, {file_time(file)}" if doc else "The copy on this PC"
 
     def preview() -> None:
-        preview_dialog(p["name"], look, p["drive_url"], (lambda: pinned.refresh(p["id"])) if doc else None)
+        def buttons(_: ui.dialog) -> None:
+            ui.button("Show in folder", icon="folder_open", on_click=show_in_folder).props("flat") \
+                .classes("ghost-btn")
+        preview_dialog(p["name"], look, p["drive_url"], (lambda: pinned.refresh(p["id"])) if doc else None, buttons)
+
+    def show_in_folder() -> None:
+        file = look()[0]
+        if not file:
+            ui.notify("There's no copy on this PC yet. Click Get a copy first.", type="warning")
+        elif apply.reveal(file):
+            ui.notify("The file's path is copied, so you can paste it into an upload window.", type="positive")
 
     def edit() -> None:
         with top_dialog() as d, ui.card().classes("glass q-pa-lg").style("width:520px;max-width:90vw"):
@@ -2368,6 +2618,7 @@ def launch(browser: bool = False) -> None:
     ingest.import_legacy_tracker() if not db.jobs() else None
     ingest.import_inbox()
     pinned.interrupted()
+    app.on_startup(build_queue.open_app)
     app.on_shutdown(chat.close_all)
     app.add_static_files("/resume-files", str(paths.RESUMES))
     cfg = config.load()

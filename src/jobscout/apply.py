@@ -307,10 +307,11 @@ def pdf_from_output(output: str, file_id: str) -> bytes | None:
 # ───────────────────────────── handing it over ─────────────────────────────
 
 def reveal(p: Path) -> bool:
-    """Open the job's folder with the file selected and copy the file's path. Returns whether the copy worked."""
+    """Open the folder of a job's files or of a pinned résumé with the file selected and copy the file's path. Returns whether the copy worked."""
     p = p.resolve()
-    if not p.is_relative_to(paths.APPLICATIONS.resolve()) or p.suffix.lower() not in ingest.RESUME_TYPES:
-        raise ApplyError("That file isn't in the applications folder.")
+    allowed = (paths.APPLICATIONS, paths.RESUMES / "_pinned")
+    if not any(p.is_relative_to(d.resolve()) for d in allowed) or p.suffix.lower() not in ingest.RESUME_TYPES:
+        raise ApplyError("That file isn't in the applications or pinned résumés folder.")
     if os.name != "nt":
         subprocess.Popen(["xdg-open", str(p.parent)])
         return False

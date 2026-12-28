@@ -67,6 +67,8 @@ Open **JobScout** from your desktop. The **Setup check** walks you through it:
 |---|---|
 | See what's new | **Dashboard** shows top matches and what's coming up |
 | Move a job along | Drag its card on **Pipeline**, or change its status in the job panel |
+| Build several résumés at once | On **Pipeline**, tick the circle on each tile's corner, then **Build résumés**. They're built one at a time, and each job moves to Résumé ready when its résumé is done. The strip above the lists shows progress, with **Hold**, **Continue** and **Details** (retry or remove) |
+| Shortlist or skip several jobs | Tick them on **Pipeline**, then **Shortlist** or **Skip**. **Undo** appears right after |
 | Sort a Pipeline list | Click the sort name under the list's title (score, date found, date applied and more). Click the order beside it to reverse it. Each list remembers its own |
 | See everything about a job | Click it anywhere: overview, résumé preview, notes, timeline |
 | Apply for a job | Job panel → **Apply**: get the résumé as a PDF named for sending, open the posting, mark it applied |
@@ -77,6 +79,7 @@ Open **JobScout** from your desktop. The **Setup check** walks you through it:
 | Track a job you already applied for | **Add job**, turn on **I already applied**, set the date, and add the résumé you used |
 | Use a résumé you already have | Job panel → **Add my own résumé**, then a link or a file |
 | Keep a résumé to reuse | Job panel → **Résumé → Pin for reuse**, or **Résumés → Add my own résumé** for one of yours |
+| Get the PDF of a pinned résumé | **Résumés → Preview → Show in folder**. If you edited the Google Doc, click **Update from Google Docs** first |
 | Reuse a pinned résumé | Job panel → **Résumé → Use a pinned résumé**: as it is, or tailored by Claude |
 | Change your settings by hand | **Settings → Requirements**, **Profile** or **Work history** (plain Markdown) |
 | Update your work history | Edit it in **Settings → Work history**, or **Import work history** again |
