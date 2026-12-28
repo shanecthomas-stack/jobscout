@@ -13,7 +13,7 @@ from urllib.parse import urlsplit, quote
 
 from nicegui import app, run as background, ui
 
-from . import apply, chat, chat_ui, config, db, importer, ingest, letters, mailer, paths, pinned, runner, safe, schedule, sources, system, theme
+from . import apply, board as lists, chat, chat_ui, config, db, importer, ingest, letters, mailer, paths, pinned, runner, safe, schedule, sources, system, theme
 
 E = html.escape
 NAV = [("dashboard", "space_dashboard", "Dashboard", "/"), ("board", "view_kanban", "Pipeline", "/board"),
@@ -65,10 +65,16 @@ def fmt_date(s: str | None) -> str:
         return s
 
 
+def short_date(s: str) -> str:
+    """'Dec 28', with the year only when it isn't this one."""
+    return fmt_date(s[:10]).removesuffix(f", {date.today().year}")
+
+
 SOURCE_COLOR = {"linkedin": "#3b82f6", "upwork": "#22c55e", "indeed": "#f59e0b", "manual": "#a78bfa"}
 
 
-def chips(job: dict[str, Any]) -> str:
+def chips(job: dict[str, Any], moved: bool = False) -> str:
+    """A job's tags. moved adds when it reached its current list, for lists sorted by that."""
     out = []
     if job.get("source"):
         color = SOURCE_COLOR.get(job["source"].lower(), "#94a3b8")
@@ -86,8 +92,12 @@ def chips(job: dict[str, Any]) -> str:
         tip = E(job.get("next_step") or "Follow up")
         out.append(f'<span class="chip{" due" if due else ""}" title="{tip}">{"⏰ due" if due else "⏰"} '
                    f'{E(fmt_date(when))}</span>')
+    if job.get("first_seen"):
+        out.append(f'<span class="chip">found {E(short_date(job["first_seen"]))}</span>')
     if job.get("applied_at"):
-        out.append(f'<span class="chip">applied {E(fmt_date(job["applied_at"][:10]))}</span>')
+        out.append(f'<span class="chip">applied {E(short_date(job["applied_at"]))}</span>')
+    if moved and job.get("stage_at"):
+        out.append(f'<span class="chip">moved here {E(short_date(job["stage_at"]))}</span>')
     if job.get("resume_count"):
         out.append(f'<span class="chip">📄 v{job["resume_count"]}</span>')
     if job.get("application", {}).get("sent_version"):
@@ -1022,16 +1032,20 @@ def board() -> None:
     @ui.refreshable
     def lanes() -> None:
         all_jobs = db.jobs()
+        cfg = config.load()
         statuses = db.OPEN + (db.CLOSED if opts["closed"] else [])
         with ui.element("div").classes("board w-full"):
             for s in statuses:
                 items = [j for j in all_jobs if j["status"] == s
                          and (s != "new" or (j.get("score") or 0) >= opts["min"])
                          and (not opts["source"] or (j.get("source") or "").lower() == opts["source"])]
+                sort, reverse = lists.current(cfg, s)
+                items = lists.order(items, sort, reverse)
                 lane = ui.element("div").classes("lane glass")
                 with lane:
                     ui.html(f'<div class="lane-head"><span class="lane-dot" style="background:{db.COLOR[s]};color:{db.COLOR[s]}">'
                             f'</span>{db.LABEL[s]}<span class="lane-count">{len(items)}</span></div>')
+                    sort_bar(s, sort, reverse)
                     for j in items:
                         new = not j.get("opened_at")
                         fresh = new and bool(j.get("resume_count")) and s == "resume_ready"
@@ -1046,12 +1060,27 @@ def board() -> None:
                                     ui.label(j.get("company") or "").classes("co ellipsis")
                                     ui.label(j.get("title") or "").classes("ti")
                                 theme.ring(j.get("score"))
-                            ui.html(f'<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:8px">{chips(j)}</div>')
+                            ui.html(f'<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:8px">{chips(j, sort == "moved")}</div>')
                         card.on("dragstart", lambda _, i=j["id"]: drag.update(id=i))
                         card.on("click", lambda _, i=j["id"]: open_job(i, lanes.refresh))
                 lane.on("dragover.prevent", lambda _, l=lane: l.classes(add="drag-over"))
                 lane.on("dragleave", lambda _, l=lane: l.classes(remove="drag-over"))
                 lane.on("drop", lambda _, st=s: dropped(st))
+
+    def sort_bar(status: str, sort: str, reverse: bool) -> None:
+        def use(new_sort: str, new_reverse: bool) -> None:
+            lists.remember(status, new_sort, new_reverse)
+            lanes.refresh()
+
+        name, normal, flipped = lists.SORTS[sort]
+        with ui.row().classes("lane-sort no-wrap items-center"):
+            with ui.button(name, icon="sort").props(f'flat dense no-caps size=sm aria-label="Sort {db.LABEL[status]} by"'):
+                with ui.menu().props("auto-close"):
+                    for key in lists.choices(status):
+                        ui.menu_item(lists.SORTS[key][0], on_click=lambda k=key: use(k, reverse if k == sort else False)) \
+                            .props(f'dense {"active" if key == sort else ""}')
+            ui.button(flipped if reverse else normal, icon="swap_vert", on_click=lambda: use(sort, not reverse)) \
+                .props("flat dense no-caps size=sm").tooltip("Reverse the order")
 
     def dropped(status: str) -> None:
         if drag["id"] is not None:

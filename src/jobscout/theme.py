@@ -65,6 +65,8 @@ body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-even
   transition: background .15s, border-color .15s; }
 .lane.drag-over { background: rgba(124,92,255,.12); border-color: rgba(124,92,255,.55); }
 .lane-head { display: flex; align-items: center; gap: 8px; margin: 2px 4px 12px; font-weight: 600; }
+.lane-sort { justify-content: space-between; gap: 4px; margin: -6px 0 8px; }
+.lane-sort .q-btn { color: var(--muted) !important; font-weight: 500; }
 .lane-dot { width: 9px; height: 9px; border-radius: 50%; box-shadow: 0 0 10px currentColor; }
 .lane-count { margin-left: auto; font-size: 12px; color: var(--muted); background: rgba(148,163,184,.1);
   padding: 1px 8px; border-radius: 99px; }

@@ -144,7 +144,8 @@ def jobs(where: str = "1=1", args: tuple = ()) -> list[dict[str, Any]]:
             f"""SELECT j.*, (SELECT drive_url FROM resumes r WHERE r.job_id=j.id ORDER BY version DESC LIMIT 1) AS resume_url,
                        (SELECT COUNT(*) FROM resumes r WHERE r.job_id=j.id) AS resume_count,
                        (SELECT MIN(at) FROM events e WHERE e.job_id=j.id AND e.to_status='applied'
-                            AND e.kind IN ('status', 'applied')) AS applied_at
+                            AND e.kind IN ('status', 'applied')) AS applied_at,
+                       (SELECT MAX(at) FROM events e WHERE e.job_id=j.id AND e.to_status=j.status) AS stage_at
                 FROM jobs j WHERE {where} ORDER BY COALESCE(score,0) DESC, first_seen DESC""", args).fetchall()
     return [job_dict(r) for r in rows]
 
