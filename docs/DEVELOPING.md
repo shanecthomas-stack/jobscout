@@ -6,6 +6,8 @@
 src/jobscout/
   __main__.py   CLI: (none) opens the app · run · import · setup
   ui.py         NiceGUI pages: dashboard, pipeline board, jobs table, runs, settings, job detail panel
+  build_queue.py résumé builds waiting their turn: one run per job, one at a time, giving way to scheduled searches
+  board.py      how each Pipeline list is sorted, and the remembered choice
   theme.py      dark theme CSS and small visual helpers
   db.py         SQLite schema and queries (jobs, resumes, events, runs)
   ingest.py     imports skill output (inbox/*.json), the old tracker.csv, and manual jobs

@@ -36,6 +36,7 @@ DEFAULTS: dict[str, Any] = {
     "schedule": {"enabled": False, "days": ["MON", "TUE", "WED", "THU", "FRI"], "start": "07:30", "repeat": 0,
                  "until": "19:00", "per_day": False, "day": {}},
     "app": {"native_window": True, "claude_path": "", "model": ""},
+    "board": {},                                          # how each Pipeline list is sorted, see board.py
     "custom_sources": [],                                 # websites, connectors and alert senders the user added
     # when: off | scheduled | all; to: empty = résumé header; only_new: skip runs with nothing new (failures still go)
     "email": {"when": "off", "to": "", "only_new": False},

@@ -85,10 +85,16 @@ class Run:
     result: str = ""
     cost: float | None = None
     proc: subprocess.Popen | None = None
+    thread: threading.Thread | None = None
 
     @property
     def active(self) -> bool:
         return self.status in ("starting", "running")
+
+    def wait(self) -> None:
+        """Until everything is done, results imported and the run lock freed (status changes a little earlier)."""
+        if self.thread:
+            self.thread.join()
 
 
 _current: Run | None = None
@@ -177,6 +183,20 @@ def _alive(pid: int) -> bool:
     return bool(ok) and code.value == 259           # STILL_ACTIVE
 
 
+def _stale(lock: Path) -> bool:
+    try:
+        held = json.loads(lock.read_text(encoding="utf-8"))
+        return not _alive(int(held["pid"])) or datetime.now() - datetime.fromisoformat(held["at"]) > LOCK_STALE
+    except (OSError, ValueError, KeyError, TypeError):
+        return True
+
+
+def lock_held() -> bool:
+    """Whether a run is going, in this process or another one (a scheduled search)."""
+    lock = paths.DATA / "run.lock"
+    return lock.exists() and not _stale(lock)
+
+
 def _take_run_lock() -> bool:
     """One run at a time, also between the app and a scheduled run (a separate process)."""
     lock = paths.DATA / "run.lock"
@@ -184,13 +204,7 @@ def _take_run_lock() -> bool:
         try:
             fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         except FileExistsError:
-            try:
-                held = json.loads(lock.read_text(encoding="utf-8"))
-                stale = (not _alive(int(held["pid"]))
-                         or datetime.now() - datetime.fromisoformat(held["at"]) > LOCK_STALE)
-            except (OSError, ValueError, KeyError, TypeError):
-                stale = True
-            if not stale:
+            if not _stale(lock):
                 return False
             lock.unlink(missing_ok=True)
             continue
@@ -297,9 +311,10 @@ def start(kind: str, prompt: str) -> Run | None:
     with _lock:
         if _current and _current.active:
             return None
-        _current = Run(kind=kind, prompt=prompt)
-    threading.Thread(target=_execute, args=(_current,), daemon=True).start()
-    return _current
+        _current = run = Run(kind=kind, prompt=prompt)
+        run.thread = threading.Thread(target=_execute, args=(run,), daemon=True)
+        run.thread.start()
+    return run
 
 
 def cancel() -> None:

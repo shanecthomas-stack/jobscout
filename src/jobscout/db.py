@@ -75,6 +75,13 @@ CREATE TABLE IF NOT EXISTS runs (
     status TEXT, exit_code INTEGER, log_path TEXT, summary TEXT DEFAULT '',
     resumes INTEGER DEFAULT 0         -- résumés this run built (for the daily limit)
 );
+CREATE TABLE IF NOT EXISTS build_queue (    -- résumé builds waiting their turn, see build_queue.py
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id INTEGER UNIQUE NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    instructions TEXT DEFAULT '', base TEXT DEFAULT '',      -- base: JSON, the pinned résumé to start from
+    state TEXT NOT NULL, error TEXT DEFAULT '',              -- queued | building | paused | failed
+    added_at TEXT, started_at TEXT DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS chats (     -- Ask Claude, see chat.py
     id INTEGER PRIMARY KEY,
     title TEXT, created_at TEXT, updated_at TEXT,
@@ -144,7 +151,10 @@ def jobs(where: str = "1=1", args: tuple = ()) -> list[dict[str, Any]]:
             f"""SELECT j.*, (SELECT drive_url FROM resumes r WHERE r.job_id=j.id ORDER BY version DESC LIMIT 1) AS resume_url,
                        (SELECT COUNT(*) FROM resumes r WHERE r.job_id=j.id) AS resume_count,
                        (SELECT MIN(at) FROM events e WHERE e.job_id=j.id AND e.to_status='applied'
-                            AND e.kind IN ('status', 'applied')) AS applied_at
+                            AND e.kind IN ('status', 'applied')) AS applied_at,
+                       (SELECT MAX(at) FROM events e WHERE e.job_id=j.id AND e.to_status=j.status) AS stage_at,
+                       (SELECT state FROM build_queue q WHERE q.job_id=j.id) AS build_state,
+                       (SELECT error FROM build_queue q WHERE q.job_id=j.id) AS build_error
                 FROM jobs j WHERE {where} ORDER BY COALESCE(score,0) DESC, first_seen DESC""", args).fetchall()
     return [job_dict(r) for r in rows]
 

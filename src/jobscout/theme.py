@@ -59,16 +59,33 @@ body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-even
   font-weight: 700; font-size: 13px; }
 .ring.lg { width: 64px; height: 64px; } .ring.lg > span { width: 52px; height: 52px; font-size: 18px; }
 
+/* selecting tiles, and the résumé queue */
+.pick { position: absolute; top: -7px; left: -7px; width: 22px; height: 22px; border-radius: 50%; display: grid;
+  place-items: center; cursor: pointer; opacity: 0; background: var(--panel-solid); border: 2px solid var(--muted);
+  color: transparent; transition: opacity .12s; z-index: 1; }
+.pick .material-icons { font-size: 15px; }
+.jcard:hover .pick, .pick:focus-visible, .picking .pick { opacity: 1; }
+.jcard.picked { border-color: #22d3ee; background: rgba(34,211,238,.1); }
+.jcard.picked .pick { background: #22d3ee; border-color: #22d3ee; color: #06202a; }
+.pick-bar { position: fixed; bottom: 22px; left: 232px; right: 0; z-index: 2000; display: flex; justify-content: center;
+  pointer-events: none; }
+body.ask-open .pick-bar { right: 430px; }
+.pick-bar > .glass { pointer-events: auto; background: var(--panel-solid); padding: 10px 14px; }
+.chip.busy { background: rgba(34,211,238,.16); color: #a5f3fc; font-weight: 600; }
+.chip.bad { background: rgba(248,113,113,.16); color: #fecaca; font-weight: 600; }
+
 /* kanban */
 .board { display: flex; gap: 14px; overflow-x: auto; padding-bottom: 12px; align-items: flex-start; }
 .lane { width: 290px; flex: none; padding: 12px; min-height: 240px; max-height: calc(100vh - 210px); overflow-y: auto;
   transition: background .15s, border-color .15s; }
 .lane.drag-over { background: rgba(124,92,255,.12); border-color: rgba(124,92,255,.55); }
 .lane-head { display: flex; align-items: center; gap: 8px; margin: 2px 4px 12px; font-weight: 600; }
+.lane-sort { justify-content: space-between; gap: 4px; margin: -6px 0 8px; }
+.lane-sort .q-btn { color: var(--muted) !important; font-weight: 500; }
 .lane-dot { width: 9px; height: 9px; border-radius: 50%; box-shadow: 0 0 10px currentColor; }
 .lane-count { margin-left: auto; font-size: 12px; color: var(--muted); background: rgba(148,163,184,.1);
   padding: 1px 8px; border-radius: 99px; }
-.jcard { padding: 12px 12px 10px; margin-bottom: 10px; border-radius: 14px; cursor: grab; background: rgba(23,30,46,.9);
+.jcard { position: relative; padding: 12px 12px 10px; margin-bottom: 10px; border-radius: 14px; cursor: grab; background: rgba(23,30,46,.9);
   border: 1px solid var(--line); transition: transform .12s ease, border-color .12s, box-shadow .12s; }
 .jcard:hover { transform: translateY(-2px); border-color: rgba(124,92,255,.5); box-shadow: 0 10px 24px rgba(0,0,0,.35); }
 .jcard.unseen { border-color: rgba(124,92,255,.75); box-shadow: 0 0 0 1px rgba(124,92,255,.35), 0 0 18px rgba(124,92,255,.22); }
