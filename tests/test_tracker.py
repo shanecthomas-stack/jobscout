@@ -38,6 +38,27 @@ def test_reimport_keeps_user_status_and_notes():
     assert (job["status"], job["notes"], job["score"], job["resume_count"]) == ("interviewing", "Call Tuesday", 90, 1)
 
 
+def test_a_job_given_as_a_link_joins_the_one_already_tracked():
+    link = "https://jobs.acme.com/apply?id=7"
+    mine = ingest.add_manual("Acme", "Engineer", url=link)
+    given = JOB | {"source": "manual", "title": "Engineer II", "url": "https://Jobs.acme.com/apply/?utm_source=x&id=7#top"}
+    drop("a.json", {"run": {"mode": "url"}, "jobs": [given]})
+    drop("b.json", {"run": {"mode": "url"}, "jobs": [given | {"key": "acme|other|", "url": link.replace("7", "8")}]})
+    drop("c.json", {"run": {"mode": "scan"}, "jobs": [given | {"key": "acme|scan|"}]})      # searches match by key only
+    ingest.import_inbox()
+    assert len(db.jobs()) == 3
+    job = db.job(mine)
+    assert (job["status"], job["resume_count"], job["source"]) == ("resume_ready", 1, "manual")
+
+
+def test_links_to_the_same_posting():
+    same = ingest.same_link
+    assert same("https://a.com/jobs/1/?gh_src=x") == same("http://A.com/jobs/1")
+    assert same("https://a.com/jobs?gh_jid=1") != same("https://a.com/jobs?gh_jid=2")
+    assert same("https://a.com/careers#/job/1") != same("https://a.com/careers#/job/2")
+    assert same("javascript:alert(1)") == same("") == ""
+
+
 def test_bad_inbox_file_is_set_aside_and_others_still_import():
     drop("a.json", "{not json")
     drop("b.json", {"jobs": [JOB]})

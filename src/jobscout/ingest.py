@@ -3,7 +3,7 @@
 Inbox file format (written by the job-scout skill, one file per run):
 
 {
-  "run":  {"started": "...", "mode": "scan" | "build", "summary_url": "...", "notes": [...], "errors": [...]},
+  "run":  {"started": "...", "mode": "scan" | "url" | "build", "summary_url": "...", "notes": [...], "errors": [...]},
   "jobs": [{
       "key": "...", "source": "linkedin|upwork|indeed|manual|...",
       "company": "...", "title": "...", "location": "...", "remote": "remote|hybrid|onsite|",
@@ -26,6 +26,7 @@ import shutil
 from datetime import date
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from . import db, letters, paths
 
@@ -39,6 +40,35 @@ def _key(j: dict[str, Any]) -> str:
     if j.get("key"):
         return str(j["key"]).strip()
     return "|".join(str(j.get(k, "")).strip().lower() for k in ("company", "title", "location"))
+
+
+# Added to links by ads and emails; the same posting can have different ones.
+TRACKING = re.compile(r"utm_\w+|gclid|fbclid|msclkid|gh_src|lever-source|trk|trackingid|refid", re.I)
+
+
+def same_link(url: str) -> str:
+    """A link in a form that's equal for two links to the same posting, or "" if it isn't a web link."""
+    try:
+        u = urlsplit((url or "").strip())
+    except ValueError:
+        return ""
+    if u.scheme.lower() not in ("http", "https") or not u.netloc:
+        return ""
+    query = sorted((k, v) for k, v in parse_qsl(u.query, keep_blank_values=True) if not TRACKING.fullmatch(k))
+    page = u.fragment if u.fragment.startswith(("/", "!")) else ""     # some job sites have the job after the #
+    return f"{u.netloc.lower()}{u.path.rstrip('/')}?{urlencode(query)}#{page}"
+
+
+def _tracked_as(j: dict[str, Any], con) -> dict[str, Any]:
+    """A job the user gave the skill as a link may be tracked already under another key: found by its link, it keeps
+    that key and where it came from, so it doesn't show up twice."""
+    link = same_link(j.get("url", ""))
+    if not link or con.execute("SELECT 1 FROM jobs WHERE key=?", (_key(j),)).fetchone():
+        return j
+    for r in con.execute("SELECT key, url FROM jobs WHERE COALESCE(url,'') <> '' ORDER BY id"):
+        if same_link(r["url"]) == link:
+            return {k: v for k, v in j.items() if k != "source"} | {"key": r["key"]}
+    return j
 
 
 def upsert(j: dict[str, Any], con) -> tuple[int, bool]:
@@ -134,6 +164,8 @@ def import_payload(data: dict[str, Any]) -> dict[str, Any]:
                              "problems": [str(e) for e in (errors if isinstance(errors, list) else [errors])]}
     with db.connect() as con:
         for j in data.get("jobs", []):
+            if (data.get("run") or {}).get("mode") == "url":
+                j = _tracked_as(j, con)
             job_id, created = upsert(j, con)
             stats["new" if created else "updated"] += 1
             stats["job_ids"].append(job_id)
