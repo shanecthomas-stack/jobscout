@@ -76,6 +76,7 @@ Open **JobScout** from your desktop. The **Setup check** walks you through it:
 | See what you sent | The job's folder in `%USERPROFILE%\JobScout\Applications\` |
 | Get a different résumé | Job panel → **Rebuild résumé**, and tell Claude what to change |
 | Track a job you found yourself | **Add job** (top right), paste the description, build a résumé |
+| Build a résumé from a link, without the app | In Claude Code: `/job-scout --url <link>`. For LinkedIn jobs it asks you to paste the posting |
 | Track a job you already applied for | **Add job**, turn on **I already applied**, set the date, and add the résumé you used |
 | Use a résumé you already have | Job panel → **Add my own résumé**, then a link or a file |
 | Keep a résumé to reuse | Job panel → **Résumé → Pin for reuse**, or **Résumés → Add my own résumé** for one of yours |
