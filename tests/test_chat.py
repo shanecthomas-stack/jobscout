@@ -211,6 +211,12 @@ def test_a_google_doc_history_is_fetched_once_and_served_in_parts(monkeypatch):
             {"type": "tool_use", "id": "t", "name": importer.DRIVE_READ, "input": {"fileId": doc}},
             {"type": "tool_result", "tool_use_id": "t", "content": json.dumps({"fileContent": text})}))
     monkeypatch.setattr(apply, "drive_session", drive)
+
+    class SameTick(datetime):               # Windows' clock can give two calls in a row the same time
+        @classmethod
+        def now(cls, tz=None, at=datetime.now()):
+            return at
+    monkeypatch.setattr(history, "datetime", SameTick)
     assert "Part 1 of 2" in chat_tools.work_history()
     assert chat_tools.work_history(part=2).endswith("the end") and fetched == [[importer.DRIVE_READ]]
     chat_tools.work_history(refresh=True)

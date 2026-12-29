@@ -54,7 +54,7 @@ def _fetch(doc: str) -> dict[str, str]:
     asked = datetime.now().isoformat()
     with _fetching:
         c = _cached(doc)
-        if c and c["at"] >= asked:              # another thread fetched it while this one waited
+        if c and c["at"] > asked:               # another thread fetched it while this one waited
             return c
         try:
             out = apply.drive_session(f'Call {importer.DRIVE_READ} exactly once with fileId "{doc}". Then reply only: done',
