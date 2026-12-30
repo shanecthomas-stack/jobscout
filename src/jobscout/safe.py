@@ -15,8 +15,9 @@ TAGS = nh3.ALLOWED_TAGS - {"img", "map", "area"}
 
 
 def clean_markdown(text: str, extras: str = "fenced-code-blocks tables") -> str:
-    """Markdown to HTML, keeping only harmless formatting and http(s)/mailto links."""
-    return nh3.clean(prepare_content(text, extras), tags=TAGS, url_schemes={"http", "https", "mailto"},
+    """Markdown to HTML, keeping only harmless formatting and http(s)/mailto links.
+    A list may start right under a line of text, as Claude often writes them."""
+    return nh3.clean(prepare_content(text, f"{extras} cuddled-lists"), tags=TAGS, url_schemes={"http", "https", "mailto"},
                      set_tag_attribute_values={"a": {"target": "_blank"}})
 
 
