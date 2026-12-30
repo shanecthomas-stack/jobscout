@@ -177,21 +177,31 @@ session, so ask when a step says to. If nobody can answer (a background run), st
 3. Fetch the page with WebFetch, asking for the posting's text word for word, plus the company, title, location, workplace
    type, pay and employment type. **Signed out only:** never sign in, create an account, or get past a login page or bot
    check. If it redirects to linkedin.com, treat it as a LinkedIn link.
-4. If the page can't be read, lists several jobs, says the job is closed, or doesn't clearly give the company, the title and
+4. **Don't take "closed" or "filled" from the page alone.** Career pages often keep that message in their code, hidden, and
+   WebFetch returns it as if it were showing. If the page seems to say so, or its text is thin, check the company's public job
+   feed, using the company name and job id from the page's apply link:
+   - Ashby: `https://api.ashbyhq.com/posting-api/job-board/<company>`
+   - Greenhouse: `https://boards-api.greenhouse.io/v1/boards/<company>/jobs/<id>`
+   - Lever: `https://api.lever.co/v0/postings/<company>/<id>`
+
+   Match the job by its id, not just its title. If the feed has it, it's open: carry on, with the feed's text. If a feed that
+   works doesn't have it, it's closed. If there's no feed to check, tell the user what the page says, that the message may
+   be hidden, and ask whether they can see it. Say in your last message how you checked.
+5. If the page can't be read, lists several jobs, is for a job that's closed, or doesn't clearly give the company, the title and
    what the job involves, say which and ask the user to paste the posting. Never fill in missing details from the link's
    wording, a search or what you know about the company. Leave location and pay empty if they aren't given.
-5. Key the job as in **Find**. Score it, and write why / gaps / talking points / flags (see **Score**).
-6. **Check before building.** If the job hits a deal-breaker, or `seen.txt` has a key with the same company and title, tell
+6. Key the job as in **Find**. Score it, and write why / gaps / talking points / flags (see **Score**).
+7. **Check before building.** If the job hits a deal-breaker, or `seen.txt` has a key with the same company and title, tell
    the user which, with the score and main gaps, and ask whether to go on. If they say no, write nothing. A low score
    alone isn't a reason to stop: mention it at the end.
-7. Write the résumé and upload it (see **Résumé**). With `--letters`, also write a cover letter (see **Cover letter**).
-8. Write an inbox file with this one job: `run.mode` is `"url"`, `decision` is `"tailored"`, `url` is the link the user
+8. Write the résumé and upload it (see **Résumé**). With `--letters`, also write a cover letter (see **Cover letter**).
+9. Write an inbox file with this one job: `run.mode` is `"url"`, `decision` is `"tailored"`, `url` is the link the user
    gave, and `source` is the job site's name in lowercase if it's one of those in the format below, otherwise `manual`.
    If the user went ahead despite a deal-breaker, add it to `flags`. Add the key to `seen.txt` if it isn't there.
-9. Don't send a notification. End with the score, the Google Docs link, the main gaps, and a note that the job appears in
+10. Don't send a notification. End with the score, the Google Docs link, the main gaps, and a note that the job appears in
    JobScout the next time the app is opened or finishes a search or build.
 
-With `--dry-run`, stop after step 5 and report the details found, the score, and anything step 6 would have asked.
+With `--dry-run`, stop after step 6 and report the details found, the score, and anything step 7 would have asked.
 
 ## Import mode (`--import <request.json>`)
 
