@@ -1,35 +1,65 @@
 <p align="center"><img src="assets/jobscout.png" width="96" alt="JobScout icon"></p>
 
 <h1 align="center">JobScout</h1>
-<p align="center"><b>Your AI job search cockpit.</b> Claude finds jobs that fit you, writes a tailored résumé for each
-strong match from your real work history, and JobScout keeps your whole search in one dark, tidy window.</p>
+<p align="center"><b>A careful job search assistant, not an auto-applier.</b><br>
+Claude finds jobs that fit you, explains each score (gaps included) and drafts a résumé from your real work history.
+You review everything and apply yourself.</p>
 
-![JobScout dashboard with top matches and the application funnel](docs/images/dashboard.png)
+![JobScout dashboard with top matches, the application funnel and upcoming interviews](docs/images/dashboard.png)
 
----
+JobScout is a Windows desktop app (Python, NiceGUI and SQLite) with a [Claude Code](https://claude.com/claude-code) skill
+that does the searching and writing. To try it, go to [Install](#install-about-5-minutes). To see how it's built, go to
+[Design and safety](#design-and-safety).
+
+## What it won't do
+
+- **Apply for you.** It never submits an application, fills in a form or messages an employer.
+- **Make up experience.** Résumés may only use what's in your work history, and anything the job asks for that you don't
+  have is listed as a gap. Claude can still make mistakes, so read each résumé before you send it.
+- **Log in to job sites or scrape LinkedIn.** It reads the job-alert emails you already get, public job pages, and the
+  accounts you connect yourself.
 
 ## What it does
 
-- **Finds jobs for you.** Reads the job-alert emails you already get (LinkedIn, Indeed, Glassdoor, Dice, Wellfound)
-  and can search Upwork and Indeed, plus job sites, connectors and alert emails you add yourself. It never logs
-  in to job sites or scrapes LinkedIn.
-- **Scores every job** against what you want (titles, pay, remote/hybrid, deal-breakers) and what you've actually done.
-- **Writes tailored résumés** into your Google Drive, only from your own work history. No invented numbers, ever.
-- **Tracks every application** on a drag-and-drop board: New → Shortlisted → Résumé ready → Applied → Screening →
-  Interviewing → Offer.
+- **Finds jobs that fit.** It reads job alerts from LinkedIn, Indeed, Glassdoor, Dice and Wellfound, and can search Upwork,
+  Indeed and sites you add.
+- **Explains every score.** For each job you get why it fits, the gaps, talking points for an interview, and red flags.
+
+  ![A job's overview: why it fits, gaps to address, talking points, and a flag for a posting that tried to instruct AI tools](docs/images/job.png)
+
+- **Drafts tailored résumés** in your own Google Drive. Ask for changes in plain words ("lead with the payments work") and
+  it builds a new version. Pin good ones to reuse.
+- **Tracks every application** on a drag-and-drop board, with notes, next steps, and which résumé you sent.
 
   ![Pipeline board with a column for each application stage](docs/images/pipeline.png)
 
-- **Keeps the prep in one place.** For each job: why it fits, gaps to address, talking points, red flags, your own
-  notes, the next step and its date, a timeline, and a preview of every résumé version.
-- **Rebuilds a résumé on request.** Tell Claude "lead with the payments work, keep it to one page" and get a new version.
-- **Answers questions.** Click **Ask Claude** on any page to ask about your jobs, résumés, work history or settings:
-  "Why did this score 72?", "What should I apply to first?" It remembers earlier chats, and you can see and delete
-  what it remembers. It can look things up but can't change anything.
-- **Runs on a schedule** (for example every 4 hours on weekdays from 7:30, and once on Saturday) even when the app is
-  closed, with a daily limit on new résumés.
+- **Answers questions.** Ask Claude about a job, your résumés or your settings from any page. It can look things up, but it
+  can't change your jobs, résumés or settings.
 
-**It never applies for you or sends anything.** You review and submit every application yourself.
+  ![Ask Claude answering a question about the open job: why it fits, and what would worry the employer](docs/images/ask-claude.png)
+
+- **Runs on a schedule**, even when the app is closed, with a daily limit on new résumés and an optional results email to you.
+
+*The people, companies and jobs in these screenshots are made up.*
+
+## Design and safety
+
+Job postings are text written by strangers, and JobScout reads them next to your private details. Most of the design follows
+from that.
+
+- **Each task gets only the tools it needs.** By default, background searches have no shell, can write only to a few
+  folders, and can't send email or messages.
+- **Postings are data, not instructions.** Claude is told to ignore anything a posting tells it to do and to flag it, and the
+  tool limits are there in case that fails.
+- **Ask Claude can't send anything out.** It has no web, email, file or connector access, only read-only lookups and its own
+  notes.
+- **The results email can only go to you.** A hook replaces whatever Claude tries to send with the app's own email and your
+  address.
+- **The app and Claude are separate.** The skill hands over JSON files, and the app imports them into a local SQLite database, so
+  searches never edit the database themselves.
+- **It's tested without calling Claude.** The tests run on Windows in GitHub Actions on every push.
+
+[docs/DEVELOPING.md](docs/DEVELOPING.md) covers the architecture, and [Privacy](#privacy) covers what stays on your PC.
 
 ## What you need
 
@@ -76,6 +106,7 @@ Open **JobScout** from your desktop. The **Setup check** walks you through it:
 | See what you sent | The job's folder in `%USERPROFILE%\JobScout\Applications\` |
 | Get a different résumé | Job panel → **Rebuild résumé**, and tell Claude what to change |
 | Track a job you found yourself | **Add job** (top right), paste the description, build a résumé |
+| Build a résumé from a link, without the app | In Claude Code: `/job-scout --url <link>`. For LinkedIn jobs it asks you to paste the posting |
 | Track a job you already applied for | **Add job**, turn on **I already applied**, set the date, and add the résumé you used |
 | Use a résumé you already have | Job panel → **Add my own résumé**, then a link or a file |
 | Keep a résumé to reuse | Job panel → **Résumé → Pin for reuse**, or **Résumés → Add my own résumé** for one of yours |
