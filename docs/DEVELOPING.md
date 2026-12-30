@@ -44,7 +44,8 @@ The app never calls Gmail, Drive or Upwork itself; Claude Code does, through the
    `inbox/processed/`. Imports never overwrite the user's status or notes.
 
 `/job-scout --url <link>` is for a live Claude Code session, not the app. Its inbox file has `run.mode` `url`, and only for
-those the import also matches jobs by link (`ingest.same_link`), since the job may be tracked under another key.
+those the import also matches jobs by link (`ingest.same_link`), since the job may be tracked under another key. A
+résumé from a link also takes the job out of Skipped.
 
 Scheduled runs use Windows Task Scheduler: `pythonw -m jobscout run --scheduled`. Days that share a plan are one task
 (`JobScout run (Mon-Fri)`) that repeats with the task's own repetition; Save schedule replaces every `JobScout*` task.

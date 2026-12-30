@@ -51,11 +51,23 @@ def test_a_job_given_as_a_link_joins_the_one_already_tracked():
     assert (job["status"], job["resume_count"], job["source"]) == ("resume_ready", 1, "manual")
 
 
+def test_a_resume_from_a_link_takes_a_job_out_of_skipped():
+    skipped = {k: v for k, v in JOB.items() if k != "resume"} | {"decision": "skip"}
+    drop("a.json", {"run": {"mode": "scan"}, "jobs": [skipped]})
+    ingest.import_inbox()
+    assert db.jobs()[0]["status"] == "skipped"
+    drop("b.json", {"run": {"mode": "url"}, "jobs": [JOB]})
+    ingest.import_inbox()
+    assert [(j["status"], j["resume_count"]) for j in db.jobs()] == [("resume_ready", 1)]
+
+
 def test_links_to_the_same_posting():
     same = ingest.same_link
     assert same("https://a.com/jobs/1/?gh_src=x") == same("http://A.com/jobs/1")
     assert same("https://a.com/jobs?gh_jid=1") != same("https://a.com/jobs?gh_jid=2")
     assert same("https://a.com/careers#/job/1") != same("https://a.com/careers#/job/2")
+    assert same("https://a.com/careers#job-1") != same("https://a.com/careers#job-2")
+    assert same("https://a.com/jobs/1#apply") == same("https://a.com/jobs/1")
     assert same("javascript:alert(1)") == same("") == ""
 
 

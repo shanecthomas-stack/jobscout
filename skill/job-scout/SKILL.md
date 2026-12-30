@@ -85,12 +85,15 @@ score from** (it doesn't give the duties or the requirements). Don't check it fo
 job id from the page's apply link:
 - Ashby: `https://api.ashbyhq.com/posting-api/job-board/<company>`
 - Greenhouse: `https://boards-api.greenhouse.io/v1/boards/<company>/jobs/<id>`
-- Lever: `https://api.lever.co/v0/postings/<company>/<id>`
+- Lever: `https://api.lever.co/v0/postings/<company>/<id>` (for a `jobs.eu.lever.co` link, `https://api.eu.lever.co/...`)
 
-Match the job by its id, not just its title. Check each job once.
+Match the job by its id, not just its title. Check each job once. Ashby's feed is the company's whole job list and can be too
+long to read in one go: ask for the entry with this job's id, and read on until you find it or reach the end of the list.
 - **The feed has it:** it's open. Carry on, with the feed's text.
-- **A feed that works doesn't have it** (for a single job's address, "not found"): it's closed.
-- **It can't be settled** (another job system, no company name or id to look up, or the feed can't be read): it's unknown, not
+- **A feed that works doesn't have it** (for a single job's address, "not found"; for a whole list, only if you read all of
+  it): it's closed.
+- **It can't be settled** (another job system, no company name or id to look up, or the feed can't be read, was cut off or may
+  not be complete): it's unknown, not
   closed. Don't guess names or ids. If the page was only short and never said closed, treat the job as open, score it from what
   you have, and add the flag "Partial info: the job page has little detail."
 
@@ -218,7 +221,8 @@ session, so ask when a step says to. If nobody can answer (a background run), st
    alone isn't a reason to stop: mention it at the end.
 8. Write the résumé and upload it (see **Résumé**). With `--letters`, also write a cover letter (see **Cover letter**).
 9. Write an inbox file with this one job: `run.mode` is `"url"`, `decision` is `"tailored"`, `url` is the link the user
-   gave, and `source` is the job site's name in lowercase if it's one of those in the format below, otherwise `manual`.
+   gave (if that page lists several jobs, this job's own link, or empty if you don't have one, because the app matches jobs by
+   link), always give a `reason`, and `source` is the job site's name in lowercase if it's one of those in the format below, otherwise `manual`.
    If the user went ahead despite a deal-breaker, add it to `flags`. Add the key to `seen.txt` if it isn't there.
 10. Don't send a notification. End with the score, the Google Docs link, the main gaps, and a note that the job appears in
    JobScout the next time the app is opened or finishes a search or build.

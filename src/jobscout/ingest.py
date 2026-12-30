@@ -55,7 +55,8 @@ def same_link(url: str) -> str:
     if u.scheme.lower() not in ("http", "https") or not u.netloc:
         return ""
     query = sorted((k, v) for k, v in parse_qsl(u.query, keep_blank_values=True) if not TRACKING.fullmatch(k))
-    page = u.fragment if u.fragment.startswith(("/", "!")) else ""     # some job sites have the job after the #
+    # Some job sites have the job after the #: a path ("#/job/1") or an id ("#job-1"). Others ("#top") are just a place.
+    page = u.fragment if u.fragment.startswith(("/", "!")) or re.search(r"\d", u.fragment) else ""
     return f"{u.netloc.lower()}{u.path.rstrip('/')}?{urlencode(query)}#{page}"
 
 
@@ -135,6 +136,13 @@ def _insert_resume(con, job_id: int, v: int, drive_url: str, html_file: str, ins
         db.add_event(con, job_id, "status", "", st, "resume_ready")
 
 
+def _unskip(con, job_id: int) -> None:
+    """The user asked for a résumé for a job that was skipped, so it goes back on the board."""
+    if con.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()["status"] == "skipped":
+        con.execute("UPDATE jobs SET status='resume_ready' WHERE id=?", (job_id,))
+        db.add_event(con, job_id, "status", "", "skipped", "resume_ready")
+
+
 def attach_resume(job_id: int, link: str = "", filename: str = "", content: bytes = b"") -> int | None:
     """Add a résumé the user already has, as a link, a file or both. Returns the new version, or None if that link
     is already on the job. The file is copied into the data home, so the original can be moved or deleted."""
@@ -163,8 +171,9 @@ def import_payload(data: dict[str, Any]) -> dict[str, Any]:
     stats: dict[str, Any] = {"new": 0, "updated": 0, "resumes": 0, "job_ids": [],
                              "problems": [str(e) for e in (errors if isinstance(errors, list) else [errors])]}
     with db.connect() as con:
+        from_link = (data.get("run") or {}).get("mode") == "url"
         for j in data.get("jobs", []):
-            if (data.get("run") or {}).get("mode") == "url":
+            if from_link:
                 j = _tracked_as(j, con)
             job_id, created = upsert(j, con)
             stats["new" if created else "updated"] += 1
@@ -175,6 +184,8 @@ def import_payload(data: dict[str, Any]) -> dict[str, Any]:
             r = j.get("resume") or {}
             if r.get("drive_url") or r.get("html_file"):
                 add_resume(con, job_id, r.get("drive_url", ""), r.get("html_file", ""), r.get("instructions", ""))
+                if from_link:
+                    _unskip(con, job_id)
                 stats["resumes"] += 1
     return stats
 
