@@ -59,6 +59,12 @@ def test_normal_markdown_still_renders():
     assert "<strong>Pay</strong>" in out and "<li>one</li>" in out and 'href="https://example.com"' in out
 
 
+def test_a_list_right_under_a_line_of_text_is_still_a_list():
+    out = safe.clean_markdown("**Gaps**\n- one\n- two\n\nNext:\n1. first\n2. second")
+    assert out.count("<li>") == 4 and "<ul>" in out and "<ol>" in out
+    assert "- keep" in safe.clean_markdown("```\nx\n- keep\n```")
+
+
 @pytest.mark.parametrize("url, ok", [("https://example.com/job", True), (" http://example.com ", True),
                                      ("javascript:alert(1)", False), ("file:///C:/x", False), ("", False)])
 def test_only_web_links_open(url, ok):
